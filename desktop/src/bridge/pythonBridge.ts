@@ -185,6 +185,7 @@ export function createPythonBridge(): Bridge {
 
   async function action<T>(cmd: string, args: Record<string, unknown> = {}, snapshot?: (response: T) => AppState | undefined): Promise<T> {
     const version = ++stateVersion
+    const initialState = lastState
     let state: AppState | undefined
     try {
       const response = await callPython<T>(cmd, args)
@@ -202,9 +203,14 @@ export function createPythonBridge(): Bridge {
       return response
     } finally {
       stateVersion += 1
-      // Older backends can acknowledge a recording action before applying it.
-      if (state && typeof state.recording === 'boolean' && state.recording !== lastState?.recording) publish({ ...state, connected: true, connection_error: undefined })
-      else refreshVisibleState()
+      // A poll can report a later shortcut while the recording acknowledgement is in flight.
+      const revision = currentRevision()
+      const fresh = revision !== undefined && state?.state_revision !== undefined
+        ? state.state_revision > revision
+        : lastState === initialState
+      if (fresh && state && typeof state.recording === 'boolean' && state.recording !== lastState?.recording) {
+        publish({ ...state, connected: true, connection_error: undefined })
+      } else refreshVisibleState()
     }
   }
 
