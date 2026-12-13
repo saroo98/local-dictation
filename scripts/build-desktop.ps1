@@ -40,6 +40,10 @@ try {
     & (Join-Path $PSScriptRoot "build-backend-sidecar.ps1") -CpuOnly:$CpuOnly -SkipBackend:$SkipBackend
     if (-not $SkipBackend -and $LASTEXITCODE -ne 0) { throw "Backend build failed." }
     $BinaryDir = Join-Path $DesktopRoot "src-tauri\binaries"
+    $NoticeArgs = @()
+    if (-not $CpuOnly) { $NoticeArgs += "--cuda" }
+    & (Join-Path $RepoRoot ".venv\Scripts\python.exe") (Join-Path $PSScriptRoot "prepare-notices.py") @NoticeArgs
+    if ($LASTEXITCODE -ne 0) { throw "Could not stage dependency notices." }
     $RuntimeFiles = @(Get-ChildItem -LiteralPath (Join-Path $BinaryDir "_internal") -File -Recurse -Force)
     if ($RuntimeFiles.Name -match '^(cudnn|cublas|nvblas|nvrtc|cudart).*\.dll$') {
         throw "Unexpected CUDA libraries in the Python runtime. Check the pinned backend wheels."
