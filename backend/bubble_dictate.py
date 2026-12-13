@@ -4532,11 +4532,17 @@ def element_is_writable(element, module) -> bool:
             return False
 
 
-def focused_control_id(click_point):
+def focused_control_id(click_point, *, require_focus=True):
     from comtypes import client
 
     module = client.GetModule("UIAutomationCore.dll")
     automation = client.CreateObject(module.CUIAutomation, interface=module.IUIAutomation)
+    if click_point is not None and not require_focus:
+        # Focus may still be moving on mouse-up. Remember only the writable control under the pointer.
+        clicked = automation.ElementFromPoint(module.tagPOINT(*click_point))
+        if clicked is None or not element_is_writable(clicked, module):
+            return None
+        return tuple(clicked.GetRuntimeId())
     element = automation.GetFocusedElement()
     if element is None or not element_is_writable(element, module):
         return None
@@ -4548,7 +4554,7 @@ def focused_control_id(click_point):
     return runtime_id if element.CurrentHasKeyboardFocus else None
 
 
-def focused_editable_target(click_point: Optional[tuple[int, int]] = None):
+def focused_editable_target(click_point: Optional[tuple[int, int]] = None, *, require_focus=True):
     """Return window/control identity only when UI Automation proves writability."""
     if os.name != "nt" or comtypes is None:
         return None
@@ -4561,7 +4567,7 @@ def focused_editable_target(click_point: Optional[tuple[int, int]] = None):
             return None
         comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
         try:
-            runtime_id = focused_control_id(click_point)
+            runtime_id = focused_control_id(click_point, require_focus=require_focus)
         finally:
             comtypes.CoUninitialize()
         if runtime_id and user32.GetForegroundWindow() == hwnd:
@@ -4574,7 +4580,7 @@ def focused_editable_target(click_point: Optional[tuple[int, int]] = None):
 def start_target_lookup(request: PasteTarget) -> None:
     # UI Automation may block. Let inference and the mouse hook continue independently.
     def lookup() -> None:
-        identity = focused_editable_target(request.click_point)
+        identity = focused_editable_target(request.click_point, require_focus=request.click_point is None)
         with state_lock:
             if shutting_down or request is not paste_after_transcription:
                 return
@@ -4595,7 +4601,6 @@ def start_target_lookup(request: PasteTarget) -> None:
 
 CLIPBOARD_ERROR = "Clipboard unavailable. Text retained. Click a writable text field to retry."
 PASTE_ERROR = "Paste was not delivered. Text retained. Click a writable text field to retry."
-AUTO_PASTE_DELAY_SECONDS = 0.04
 
 
 def delivery_is_current(session_id: int, revision: int) -> bool:
@@ -4612,9 +4617,16 @@ def clipboard_sequence() -> int:
 
 def copy_transcript_for_paste(text: str) -> int:
     pyperclip.copy(text)
-    # Another app can replace the text between CloseClipboard and this sample.
-    sequence = clipboard_sequence()
-    return sequence if sequence and pyperclip.paste() == text else 0
+    return clipboard_sequence()
+
+
+def paste_target_matches(target, click_point) -> bool:
+    focused = focused_editable_target(click_point)
+    if click_point is not None and focused is None:
+        # Allow one more focus transition, never a different control.
+        time.sleep(config.PASTE_DELAY_SECONDS)
+        focused = focused_editable_target(click_point)
+    return focused == target
 
 
 def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
@@ -4631,19 +4643,16 @@ def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
             session_id = current_recording_session_id
         if revision is None:
             revision = history_revision
-        auto_paste = click_point is None and target is not None and sequence is not None
         retry_copy = retry_copy or sequence is None
         before = clipboard_sequence() if sequence is None else sequence
         if target is None:
             target = focused_editable_target(click_point)
         if target is None:
             return False
-        delay = AUTO_PASTE_DELAY_SECONDS if auto_paste else config.PASTE_DELAY_SECONDS
-        if ready_at:
-            delay = ready_at - time.monotonic()
+        delay = ready_at - time.monotonic() if ready_at else config.PASTE_DELAY_SECONDS
         if delay > 0:
             time.sleep(delay)
-        if retry_copy and target != focused_editable_target(click_point):
+        if retry_copy and not paste_target_matches(target, click_point):
             return False
         with state_lock:
             if not delivery_is_current(session_id, revision):
@@ -4656,7 +4665,15 @@ def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
                         return False
                     pending_clipboard_sequence = sequence
                     pending_clipboard_retry = False
-        if not sequence or target != focused_editable_target(click_point):
+        if not sequence or clipboard_sequence() != sequence:
+            return False
+        # Verify after sampling the sequence. A busy read can then retry without another write.
+        if pyperclip.paste() != text:
+            with state_lock:
+                if delivery_is_current(session_id, revision) and pending_clipboard_sequence == sequence:
+                    pending_clipboard_sequence = 0
+            return False
+        if not paste_target_matches(target, click_point):
             return False
         if clipboard_sequence() != sequence:
             return False
@@ -4665,7 +4682,7 @@ def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
                 return False
         pyautogui.hotkey("ctrl", "v", _pause=False)
     except Exception as exc:
-        log_exception("Paste failed", exc)
+        log(f"Paste failed ({type(exc).__name__}).")
         return False
 
     # A UI failure after Ctrl+V must never rearm the same paste.
@@ -4690,6 +4707,7 @@ def paste_after_target_click(*, click_point: Optional[tuple[int, int]] = None,
     global waiting_for_target_click, operation_error, paste_after_transcription
 
     target = None
+    ready_at = request.ready_at if request else 0.0
     with state_lock:
         if request is not None:
             if request is not paste_after_transcription:
@@ -4709,11 +4727,12 @@ def paste_after_target_click(*, click_point: Optional[tuple[int, int]] = None,
         paste_after_transcription = None
     unchanged = sequence is None or sequence == clipboard_sequence()
     if unchanged and click_point is not None and target is None:
-        target = focused_editable_target(click_point)
+        ready_at = time.monotonic() + config.PASTE_DELAY_SECONDS
+        target = focused_editable_target(click_point, require_focus=False)
     attempted = unchanged and (click_point is None or target is not None)
     delivered = attempted and paste_text_to_active_target(
         text, session_id=session_id, click_point=click_point, target=target, sequence=sequence, revision=revision,
-        retry_copy=retry_copy, ready_at=request.ready_at if request else 0.0,
+        retry_copy=retry_copy, ready_at=ready_at,
     )
     with state_lock:
         if not delivery_is_current(session_id, revision) or recording or transcribing:
