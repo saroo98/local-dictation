@@ -79,6 +79,39 @@ class StartupTests(unittest.TestCase):
                 app.build_model({**app.SETTINGS, "device_mode": "cuda"})
             smaller.assert_called_once()
 
+    def test_auto_retries_the_same_recording_if_full_cuda_decode_exhausts_memory(self):
+        def fail_during_decode():
+            yield Mock(text="partial result")
+            raise RuntimeError("CUDA failed with error out of memory")
+
+        gpu = app.model
+        gpu.transcribe.return_value = fail_during_decode(), None
+        audio = app.np.ones(app.config.SAMPLE_RATE, dtype="float32")
+        cpu = Mock()
+        cpu.transcribe.return_value = [Mock(text="complete result")], None
+        with patch.object(app, "make_cpu_model", return_value=cpu):
+            self.assertEqual(app.transcribe_audio(audio), "complete result")
+        self.assertIs(gpu.transcribe.call_args.args[0], cpu.transcribe.call_args.args[0])
+        self.assertIs(app.model, cpu)
+        self.assertEqual(app.active_device, "cpu")
+        self.assertEqual(app.SETTINGS["device_mode"], "auto")
+
+    def test_decode_preserves_explicit_cuda_and_the_previous_model_on_failed_recovery(self):
+        audio = app.np.ones(app.config.SAMPLE_RATE, dtype="float32")
+        gpu = app.model
+        with patch.object(app, "make_cpu_model", side_effect=RuntimeError("CPU unavailable")) as cpu:
+            for mode, reason in (("cuda", "out of memory"), ("auto", "invalid input")):
+                app.SETTINGS["device_mode"] = mode
+                gpu.transcribe.side_effect = RuntimeError(reason)
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    app.transcribe_audio(audio)
+            cpu.assert_not_called()
+            gpu.transcribe.side_effect = RuntimeError("CUDA out of memory")
+            with self.assertRaisesRegex(RuntimeError, "CPU unavailable"):
+                app.transcribe_audio(audio)
+        self.assertIs(app.model, gpu)
+        self.assertEqual(app.active_device, "cuda")
+
     def test_retry_rolls_back_reservation_if_thread_cannot_start(self):
         with patch.object(app.threading, "Thread", side_effect=RuntimeError("no threads")):
             with self.assertRaises(RuntimeError):

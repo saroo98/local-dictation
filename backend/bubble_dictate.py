@@ -1782,6 +1782,10 @@ def warm_up_model(loaded_model: WhisperModel, values=None) -> None:
     )
 
 
+def memory_exhausted(exc: Exception) -> bool:
+    return isinstance(exc, MemoryError) or "out of memory" in str(exc).lower()
+
+
 def build_model(values: dict) -> tuple:
     device_mode = values['device_mode']
     log(f"Loading model on device mode {device_mode}")
@@ -1797,7 +1801,7 @@ def build_model(values: dict) -> tuple:
             if device_mode == "cuda":
                 log_exception("CUDA model load failed and CPU fallback is disabled", exc)
                 raise
-            low_memory = "out of memory" in str(exc).lower() or isinstance(exc, MemoryError)
+            low_memory = memory_exhausted(exc)
             log_exception("CUDA model failed", exc)
             loaded_model = None  # Release the failed GPU candidate before loading CPU weights.
         if low_memory:
@@ -2026,6 +2030,7 @@ def audio_is_too_quiet(audio: np.ndarray) -> bool:
 
 
 def transcribe_audio(audio: np.ndarray) -> str:
+    global model, active_device
     if model is None:
         raise RuntimeError("Model is not loaded.")
 
@@ -2045,7 +2050,26 @@ def transcribe_audio(audio: np.ndarray) -> str:
         log("Audio too quiet; ignoring.")
         return ""
 
-    segments, _info = model.transcribe(
+    current = model
+    try:
+        return decode_transcript(current, audio)
+    except (RuntimeError, MemoryError) as exc:
+        if active_device != "cuda" or effective_device_mode() != "auto" or not memory_exhausted(exc):
+            raise
+        log_exception("CUDA memory exhausted during transcription. Retrying this recording on CPU", exc)
+
+    # Full speech can need more workspace than the startup probe. Retry the
+    # entire clip, including any segments already yielded before the failure.
+    candidate = make_cpu_model(dict(SETTINGS))
+    text = decode_transcript(candidate, audio)
+    with state_lock:
+        if model is current and effective_device_mode() == "auto" and not shutting_down:
+            model, active_device = candidate, "cpu"
+    return text
+
+
+def decode_transcript(loaded_model: WhisperModel, audio: np.ndarray) -> str:
+    segments, _info = loaded_model.transcribe(
         audio,
         language=effective_language(),
         task="transcribe",
