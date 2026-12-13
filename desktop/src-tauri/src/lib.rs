@@ -4,7 +4,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     thread,
@@ -15,13 +15,18 @@ use std::{
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use tauri::{menu::MenuBuilder, tray::TrayIconBuilder, Emitter, Manager, WindowEvent};
+use tauri::{
+    menu::MenuBuilder,
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Emitter, Manager, WindowEvent,
+};
 use tauri_plugin_dialog::DialogExt;
 
 #[cfg(windows)]
 mod windows_native;
 
 const CONTROL_PORT: u16 = 49_731;
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(2);
 const RESOURCE_LOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const CONTROL_PROTOCOL_VERSION: u32 = 4;
@@ -61,6 +66,13 @@ impl WindowSize {
     fn new(width: i32, height: i32) -> Self {
         Self { width, height }
     }
+
+    fn scaled(self, ratio: f64) -> Self {
+        Self::new(
+            (self.width as f64 * ratio).round() as i32,
+            (self.height as f64 * ratio).round() as i32,
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,11 +106,13 @@ impl WorkArea {
 struct PopoverPlacement {
     position: WindowPoint,
     tail_x: i32,
+    tail_on_top: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
 struct PopoverPlacementEvent {
     tail_x: f64,
+    tail_on_top: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -306,7 +320,7 @@ fn bridge_request_at(
     }
     let deadline = Instant::now() + timeout;
     let mut stream =
-        TcpStream::connect_timeout(&address, CONTROL_TIMEOUT.min(timeout)).map_err(|error| {
+        TcpStream::connect_timeout(&address, CONNECT_TIMEOUT.min(timeout)).map_err(|error| {
             BridgeError {
                 // Windows can time out before reporting refusal on a closed
                 // loopback port. A timeout after connection stays unhealthy.
@@ -386,8 +400,11 @@ fn bridge_request_at(
 }
 
 fn health_from_bridge() -> Result<BackendHealth, BridgeError> {
-    let request = serde_json::json!({ "cmd": "health", "args": {} }).to_string();
-    let response = bridge_request_at(control_address(), &request, CONTROL_TIMEOUT)?;
+    let response = bridge_request_at(
+        control_address(),
+        r#"{"cmd":"health","args":{}}"#,
+        CONTROL_TIMEOUT,
+    )?;
     parse_backend_health(&response)
 }
 
@@ -539,10 +556,13 @@ fn place_popover_for_bubble(
     let gap = (12.0 * scale_factor).round() as i32;
     let above_bubble_y = bubble_position.y - popover_size.height - gap;
     let below_bubble_y = bubble_position.y + bubble_size.height + gap;
-    let preferred_y = if above_bubble_y >= work_area.y + margin {
-        above_bubble_y
-    } else {
+    let space_above = bubble_position.y - work_area.y - margin;
+    let space_below = work_area.bottom() - margin - bubble_position.y - bubble_size.height;
+    let tail_on_top = space_above < popover_size.height + gap && space_below > space_above;
+    let preferred_y = if tail_on_top {
         below_bubble_y
+    } else {
+        above_bubble_y
     };
     let preferred_x = bubble_center_x - popover_size.width + (36.0 * scale_factor).round() as i32;
     let position = clamp_window_position(
@@ -558,7 +578,11 @@ fn place_popover_for_bubble(
         popover_size.width - tail_margin,
     );
 
-    PopoverPlacement { position, tail_x }
+    PopoverPlacement {
+        position,
+        tail_x,
+        tail_on_top,
+    }
 }
 
 fn work_area_from_monitor(monitor: &tauri::Monitor) -> WorkArea {
@@ -601,6 +625,9 @@ fn select_work_area(point: WindowPoint, areas: &[WorkArea], fallback: WorkArea) 
 }
 
 fn work_area_for_point(window: &tauri::WebviewWindow, point: WindowPoint) -> WorkArea {
+    if let Ok(Some(monitor)) = window.monitor_from_point(point.x.into(), point.y.into()) {
+        return work_area_from_monitor(&monitor);
+    }
     let areas = window
         .available_monitors()
         .unwrap_or_default()
@@ -627,12 +654,20 @@ fn set_window_visibility(window: &tauri::WebviewWindow, visible: bool) -> Result
         .map_err(|error| error.to_string())
 }
 
-fn hide_windows(app: &tauri::AppHandle, labels: &[&str]) {
-    for label in labels {
-        if let Some(window) = app.get_webview_window(label) {
-            let _ = set_window_visibility(&window, false);
-        }
+// A tray choice takes precedence over the main webview's delayed startup restore.
+struct BubbleVisibilityChosen;
+
+fn hide_windows(app: &tauri::AppHandle, labels: &[&str]) -> Result<(), String> {
+    if labels.contains(&BUBBLE_WINDOW_LABEL) {
+        app.manage(BubbleVisibilityChosen);
     }
+    let mut result = Ok(());
+    for label in labels {
+        let hidden =
+            webview_window(app, label).and_then(|window| set_window_visibility(&window, false));
+        result = result.and(hidden);
+    }
+    result
 }
 
 fn show_main_window_with_route(
@@ -660,7 +695,7 @@ fn prepare_quit(app: &tauri::AppHandle) -> Result<bool, String> {
     }
     state.quitting = true;
     drop(state);
-    hide_windows(
+    let _ = hide_windows(
         app,
         &[
             BUBBLE_WINDOW_LABEL,
@@ -673,15 +708,23 @@ fn prepare_quit(app: &tauri::AppHandle) -> Result<bool, String> {
 
 fn quit_backend_blocking(app: tauri::AppHandle) -> Result<(), String> {
     let manager = app.state::<Mutex<BackendManager>>();
+    let quit_failed = |error: &str| {
+        if let Ok(mut state) = manager.lock() {
+            state.last_error = Some(error.to_string());
+            state.quitting = false;
+        }
+        let _ = show_main_window_with_route(&app, Some("help".to_string()));
+        app.dialog()
+            .message(error)
+            .title("Local Dictation could not quit")
+            .show(|_| {});
+    };
     let deadline = Instant::now() + Duration::from_secs(30);
     while !reserve_operation(&manager, LifecycleOperation::Quit)? {
         if Instant::now() >= deadline {
             let error =
                 "The active backend operation did not finish before Quit's deadline.".to_string();
-            if let Ok(mut state) = manager.lock() {
-                state.last_error = Some(error.clone());
-                state.quitting = false;
-            }
+            quit_failed(&error);
             return Err(error);
         }
         thread::sleep(Duration::from_millis(50));
@@ -693,10 +736,7 @@ fn quit_backend_blocking(app: tauri::AppHandle) -> Result<(), String> {
     let result = stop_backend_blocking(&app).map(|_| ());
     drop(guard);
     if let Err(error) = &result {
-        if let Ok(mut state) = manager.lock() {
-            state.last_error = Some(error.clone());
-            state.quitting = false;
-        }
+        quit_failed(error);
     } else {
         app.exit(0);
     }
@@ -724,12 +764,23 @@ fn setup_tray(app: &tauri::App) -> Result<(), String> {
         .tooltip("Local Dictation")
         .menu(&menu)
         .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let _ = show_main_window_with_route(tray.app_handle(), None);
+            }
+        })
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show-app" => {
                 let _ = show_main_window_with_route(app, None);
             }
             "show-bubble" => {
-                let _ = bubble_show(app.clone(), None, None);
+                app.manage(BubbleVisibilityChosen);
+                let _ = show_bubble_window(app, None, None);
             }
             "hide-bubble" => {
                 let _ = bubble_hide(app.clone());
@@ -823,14 +874,21 @@ fn refresh_managed_launch(manager: &Mutex<BackendManager>) -> Result<BackendMana
                     .map_err(|_| "Backend manager lock poisoned.".to_string())?;
                 if state.launch_id == snapshot.launch_id {
                     state.clear_launch();
-                    state.last_error = Some(format!(
-                        "Backend process exited {}: {description}",
-                        if snapshot.reached_health {
-                            "after becoming reachable"
-                        } else {
-                            "before becoming reachable"
-                        }
-                    ));
+                    state.last_error = match state.operation {
+                        Some(
+                            LifecycleOperation::Stop
+                            | LifecycleOperation::Restart
+                            | LifecycleOperation::Quit,
+                        ) => None,
+                        _ => Some(format!(
+                            "Backend process exited {}: {description}",
+                            if snapshot.reached_health {
+                                "after becoming reachable"
+                            } else {
+                                "before becoming reachable"
+                            }
+                        )),
+                    };
                 }
             }
             Ok(true) => {}
@@ -890,14 +948,16 @@ fn status_starting(manager: &BackendManager) -> BackendStatus {
     let operation = manager.operation;
     let stopping = matches!(
         operation,
-        Some(LifecycleOperation::Stop | LifecycleOperation::Restart | LifecycleOperation::Quit)
+        Some(LifecycleOperation::Stop | LifecycleOperation::Quit)
     );
-    let timed_out = !stopping
+    let timed_out = operation.is_none()
         && manager
             .started_at
             .is_some_and(|started_at| started_at.elapsed() >= BACKEND_START_TIMEOUT);
     let message = if stopping {
         "Stopping the owned backend."
+    } else if operation == Some(LifecycleOperation::Restart) {
+        "Restarting the owned backend."
     } else if timed_out {
         "Backend did not become reachable within 120 seconds. Retry restarts the owned launch."
     } else if starting_seconds.unwrap_or_default() >= BACKEND_SLOW_START_SECONDS as f64 {
@@ -942,20 +1002,35 @@ fn status_error(message: impl Into<String>) -> BackendStatus {
     }
 }
 
-fn status_from_health_error(error: &BridgeError) -> BackendStatus {
-    if error.unavailable {
-        return status_not_running("Backend not running.");
+fn status_from_health_error(error: &BridgeError, manager: &BackendManager) -> BackendStatus {
+    if error.unavailable && !manager.reached_health {
+        if manager.owned() {
+            return status_starting(manager);
+        }
+        return manager
+            .last_error
+            .as_ref()
+            .map(status_error)
+            .unwrap_or_else(|| status_not_running("Backend not running."));
     }
     BackendStatus {
         status: "unhealthy".to_string(),
-        owned: false,
-        message: format!(
-            "A process on the local backend port is not compatible or did not respond: {}",
-            error.message
-        ),
+        owned: manager.owned(),
+        message: if error.unavailable {
+            "The owned backend stopped responding. Restart it or open the log for details."
+                .to_string()
+        } else {
+            format!(
+                "A process on the local backend port is not compatible or did not respond: {}",
+                error.message
+            )
+        },
         log_path: log_path(),
         health: None,
-        launch_kind: Some("existing".to_string()),
+        launch_kind: manager
+            .launch_kind
+            .clone()
+            .or_else(|| Some("existing".to_string())),
         starting_seconds: None,
         last_error: Some(error.message.clone()),
     }
@@ -990,17 +1065,7 @@ fn current_backend_status(manager: &Mutex<BackendManager>) -> Result<BackendStat
             let snapshot = record_health(manager, &health)?;
             Ok(status_ready(health, &snapshot))
         }
-        Err(error) if snapshot.owned() && error.unavailable => Ok(status_starting(&snapshot)),
-        Err(error) if !error.unavailable => {
-            let mut status = status_from_health_error(&error);
-            status.owned = snapshot.owned();
-            status.launch_kind = snapshot.launch_kind.or(status.launch_kind);
-            Ok(status)
-        }
-        Err(_) => Ok(snapshot
-            .last_error
-            .map(status_error)
-            .unwrap_or_else(|| status_not_running("Backend not running."))),
+        Err(error) => Ok(status_from_health_error(&error, &snapshot)),
     }
 }
 
@@ -1166,7 +1231,10 @@ fn start_backend_blocking(app: &tauri::AppHandle) -> Result<BackendStatus, Strin
             let snapshot = record_health(&manager, &health)?;
             return Ok(status_ready(health, &snapshot));
         }
-        Err(error) if !error.unavailable => return Ok(status_from_health_error(&error)),
+        // A previously healthy process may be busy. Only an explicit restart can replace it.
+        Err(error) if !error.unavailable || snapshot.reached_health => {
+            return Ok(status_from_health_error(&error, &snapshot));
+        }
         Err(_) if snapshot.owned() => {
             if !snapshot
                 .started_at
@@ -1177,6 +1245,9 @@ fn start_backend_blocking(app: &tauri::AppHandle) -> Result<BackendStatus, Strin
             stop_managed_launch(&manager, &snapshot, None)?;
         }
         Err(_) => {}
+    }
+    if manager_snapshot(&manager)?.quitting {
+        return Err("Local Dictation is quitting.".to_string());
     }
     let launch_id = next_launch_id();
     let (child, launch_kind) = spawn_backend(app, &launch_id)?;
@@ -1195,6 +1266,9 @@ fn start_backend_blocking(app: &tauri::AppHandle) -> Result<BackendStatus, Strin
 fn stop_backend_blocking(app: &tauri::AppHandle) -> Result<BackendStatus, String> {
     let manager = app.state::<Mutex<BackendManager>>();
     let snapshot = refresh_managed_launch(&manager)?;
+    if snapshot.quitting && !snapshot.owned() {
+        return Ok(status_not_running("No owned backend to stop."));
+    }
     let health = health_from_bridge();
     stop_managed_launch(&manager, &snapshot, health.as_ref().ok())?;
     match health {
@@ -1205,7 +1279,7 @@ fn stop_backend_blocking(app: &tauri::AppHandle) -> Result<BackendStatus, String
             Ok(status)
         }
         Err(error) if !error.unavailable && !snapshot.owned() => {
-            Ok(status_from_health_error(&error))
+            Ok(status_from_health_error(&error, &snapshot))
         }
         _ => Ok(status_not_running("Owned backend stopped.")),
     }
@@ -1227,40 +1301,49 @@ impl Drop for LifecycleGuard {
     }
 }
 
-async fn run_lifecycle(
-    app: tauri::AppHandle,
+type LifecycleTask = tauri::async_runtime::JoinHandle<Result<BackendStatus, String>>;
+
+fn dispatch_lifecycle(
+    app: &tauri::AppHandle,
     operation: LifecycleOperation,
-) -> Result<BackendStatus, String> {
+) -> Result<Option<LifecycleTask>, String> {
     let manager = app.state::<Mutex<BackendManager>>();
     if !reserve_operation(&manager, operation)? {
-        return Ok(status_starting(&manager_snapshot(&manager)?));
+        return Ok(None);
     }
     let guard = LifecycleGuard {
         app: app.clone(),
         operation,
     };
-    let app_for_worker = app.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let _guard = guard;
+    Ok(Some(tauri::async_runtime::spawn_blocking(move || {
+        let app = &guard.app;
         let result = match operation {
-            LifecycleOperation::Start => start_backend_blocking(&app_for_worker),
-            LifecycleOperation::Stop | LifecycleOperation::Quit => {
-                stop_backend_blocking(&app_for_worker)
+            LifecycleOperation::Start => start_backend_blocking(app),
+            LifecycleOperation::Stop | LifecycleOperation::Quit => stop_backend_blocking(app),
+            LifecycleOperation::Restart => {
+                stop_backend_blocking(app).and_then(|_| start_backend_blocking(app))
             }
-            LifecycleOperation::Restart => stop_backend_blocking(&app_for_worker)
-                .and_then(|_| start_backend_blocking(&app_for_worker)),
         };
         if let Err(error) = &result {
-            let manager = app_for_worker.state::<Mutex<BackendManager>>();
+            let manager = app.state::<Mutex<BackendManager>>();
             if let Ok(mut state) = manager.lock() {
                 state.last_error = Some(error.clone());
             };
         }
+        drop(guard);
         result
-    })
-    .await
-    .map_err(|error| format!("Backend lifecycle task failed: {error}"))?;
-    result
+    })))
+}
+
+async fn run_lifecycle(
+    app: tauri::AppHandle,
+    operation: LifecycleOperation,
+) -> Result<BackendStatus, String> {
+    let Some(task) = dispatch_lifecycle(&app, operation)? else {
+        return backend_status(app).await;
+    };
+    task.await
+        .map_err(|error| format!("Backend lifecycle task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -1300,7 +1383,18 @@ fn webview_window(app: &tauri::AppHandle, label: &str) -> Result<tauri::WebviewW
 
 #[tauri::command]
 fn bubble_show(app: tauri::AppHandle, x: Option<i32>, y: Option<i32>) -> Result<(), String> {
-    let bubble = webview_window(&app, BUBBLE_WINDOW_LABEL)?;
+    if app.try_state::<BubbleVisibilityChosen>().is_some() {
+        return Ok(());
+    }
+    show_bubble_window(&app, x, y)
+}
+
+fn show_bubble_window(
+    app: &tauri::AppHandle,
+    x: Option<i32>,
+    y: Option<i32>,
+) -> Result<(), String> {
+    let bubble = webview_window(app, BUBBLE_WINDOW_LABEL)?;
     let saved = match (x, y) {
         (Some(x), Some(y)) => Some(WindowPoint::new(x, y)),
         _ => bubble
@@ -1328,8 +1422,7 @@ fn bubble_show(app: tauri::AppHandle, x: Option<i32>, y: Option<i32>) -> Result<
 
 #[tauri::command]
 fn bubble_hide(app: tauri::AppHandle) -> Result<(), String> {
-    set_window_visibility(&webview_window(&app, QUICK_POPOVER_WINDOW_LABEL)?, false)?;
-    set_window_visibility(&webview_window(&app, BUBBLE_WINDOW_LABEL)?, false)
+    hide_windows(&app, &[QUICK_POPOVER_WINDOW_LABEL, BUBBLE_WINDOW_LABEL])
 }
 
 fn position_quick_popover(app: &tauri::AppHandle) -> Result<(), String> {
@@ -1337,11 +1430,13 @@ fn position_quick_popover(app: &tauri::AppHandle) -> Result<(), String> {
     let popover = webview_window(app, QUICK_POPOVER_WINDOW_LABEL)?;
     let position = bubble.outer_position().map_err(|error| error.to_string())?;
     let position = WindowPoint::new(position.x, position.y);
-    let scale = popover.scale_factor().map_err(|error| error.to_string())?;
+    // A hidden popover may still have the DPI of the previous display.
+    let scale = bubble.scale_factor().map_err(|error| error.to_string())?;
+    let popover_scale = popover.scale_factor().map_err(|error| error.to_string())?;
     let placement = place_popover_for_bubble(
         position,
         physical_window_size(&bubble)?,
-        physical_window_size(&popover)?,
+        physical_window_size(&popover)?.scaled(scale / popover_scale),
         work_area_for_point(&bubble, position),
         WINDOW_SAFE_MARGIN,
         scale,
@@ -1362,6 +1457,7 @@ fn position_quick_popover(app: &tauri::AppHandle) -> Result<(), String> {
         "local-dictation:popover-placement",
         PopoverPlacementEvent {
             tail_x: placement.tail_x as f64 / scale,
+            tail_on_top: placement.tail_on_top,
         },
     )
     .map_err(|error| error.to_string())
@@ -1382,6 +1478,24 @@ fn quick_popover_hide(app: tauri::AppHandle) -> Result<(), String> {
 fn current_window_visible(window: tauri::WebviewWindow) -> Result<bool, String> {
     Ok(window.is_visible().map_err(|error| error.to_string())?
         && !window.is_minimized().map_err(|error| error.to_string())?)
+}
+
+#[tauri::command]
+async fn copy_transcript(window: tauri::WebviewWindow, text: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let hwnd = window.hwnd().map_err(|error| error.to_string())?;
+            windows_native::copy_transcript(hwnd.0 as _, &text)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, text);
+        Err("Native transcript copying requires Windows.".to_string())
+    }
 }
 
 #[tauri::command]
@@ -1462,8 +1576,7 @@ fn app_hide_to_tray(app: tauri::AppHandle) -> Result<(), String> {
             BUBBLE_WINDOW_LABEL,
             QUICK_POPOVER_WINDOW_LABEL,
         ],
-    );
-    Ok(())
+    )
 }
 
 #[tauri::command]
@@ -1477,7 +1590,8 @@ async fn app_quit(app: tauri::AppHandle) -> Result<(), String> {
 }
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let main_minimized = AtomicBool::new(false);
+    let app = tauri::Builder::default()
         .manage(Mutex::new(BackendManager::default()))
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             let _ = show_main_window_with_route(app, None);
@@ -1499,7 +1613,7 @@ pub fn run() {
             setup_tray(app)?;
             Ok(())
         })
-        .on_window_event(|window, event| {
+        .on_window_event(move |window, event| {
             let label = window.label();
             if matches!(
                 label,
@@ -1514,20 +1628,22 @@ pub fn run() {
                     }
                 }
             }
-            if matches!(label, BUBBLE_WINDOW_LABEL | QUICK_POPOVER_WINDOW_LABEL)
-                && matches!(
-                    event,
-                    WindowEvent::Moved(_)
-                        | WindowEvent::Resized(_)
-                        | WindowEvent::ScaleFactorChanged { .. }
-                )
+            if (label == BUBBLE_WINDOW_LABEL && matches!(event, WindowEvent::Moved(_)))
+                || (matches!(label, BUBBLE_WINDOW_LABEL | QUICK_POPOVER_WINDOW_LABEL)
+                    && matches!(
+                        event,
+                        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+                    ))
             {
                 refresh_utility_geometry(window);
             }
             if label == MAIN_WINDOW_LABEL && matches!(event, WindowEvent::Resized(_)) {
-                let visible =
-                    window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false);
-                let _ = window.emit_to(label, "local-dictation:window-visibility", visible);
+                if let Ok(minimized) = window.is_minimized() {
+                    if main_minimized.swap(minimized, Ordering::Relaxed) != minimized {
+                        let visible = !minimized && window.is_visible().unwrap_or(false);
+                        let _ = window.emit_to(label, "local-dictation:window-visibility", visible);
+                    }
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -1542,13 +1658,19 @@ pub fn run() {
             quick_popover_show,
             quick_popover_hide,
             current_window_visible,
+            copy_transcript,
             pick_export_folder,
             main_window_show,
             app_hide_to_tray,
             app_quit
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Local Dictation desktop shell");
+        .build(tauri::generate_context!())
+        .expect("error while building Local Dictation desktop shell");
+
+    // The single-instance check completed in build(). Overlap backend startup with WebView creation.
+    let _ = dispatch_lifecycle(app.handle(), LifecycleOperation::Start)
+        .expect("could not reserve initial backend startup");
+    app.run(|_, _| {});
 }
 
 #[cfg(test)]
@@ -1681,9 +1803,16 @@ mod tests {
         let error = parse_backend_health(&health_response(3, Some("old-launch"))).unwrap_err();
         assert!(!error.unavailable);
         assert!(error.message.contains("expected 4"));
-        assert_eq!(status_from_health_error(&error).status, "unhealthy");
+        let manager = BackendManager::default();
+        assert_eq!(
+            status_from_health_error(&error, &manager).status,
+            "unhealthy"
+        );
         let error = parse_backend_health("legacy text").unwrap_err();
-        assert_eq!(status_from_health_error(&error).status, "unhealthy");
+        assert_eq!(
+            status_from_health_error(&error, &manager).status,
+            "unhealthy"
+        );
     }
 
     #[test]
@@ -1706,6 +1835,17 @@ mod tests {
             .contains("120 seconds"));
         manager.operation = Some(LifecycleOperation::Stop);
         assert_eq!(status_starting(&manager).status, "stopping");
+        manager.operation = Some(LifecycleOperation::Restart);
+        assert_eq!(status_starting(&manager).status, "starting");
+        manager.operation = None;
+        manager.reached_health = true;
+        let unavailable = BridgeError {
+            unavailable: true,
+            message: "Connection refused".to_string(),
+        };
+        let disconnected = status_from_health_error(&unavailable, &manager);
+        assert_eq!(disconnected.status, "unhealthy");
+        assert!(disconnected.message.contains("stopped responding"));
     }
 
     #[test]
@@ -1713,11 +1853,24 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         drop(listener);
+        let started = Instant::now();
         let error = bridge_request_at(address, r#"{"cmd":"health"}"#, CONTROL_TIMEOUT).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(1));
         assert!(
             error.unavailable,
             "Missing loopback endpoint was classified as an incompatible process: {error:?}"
         );
+    }
+
+    #[test]
+    fn connected_process_keeps_the_full_response_budget() {
+        let (address, worker) = response_server(|mut socket| {
+            thread::sleep(CONNECT_TIMEOUT + Duration::from_millis(50));
+            socket.write_all(b"{\"ok\":true}\n").unwrap();
+        });
+        let response = bridge_request_at(address, "{}", CONTROL_TIMEOUT).unwrap();
+        assert_eq!(response, r#"{"ok":true}"#);
+        worker.join().unwrap();
     }
 
     #[test]
@@ -1884,8 +2037,28 @@ mod tests {
             );
             assert!(placement.position.x >= 16);
             assert!(placement.position.x + 820 <= area.right() - 16);
+            assert!(!placement.tail_on_top);
             let css_tail = placement.tail_x as f64 / 2.0;
             assert!((16.0..=394.0).contains(&css_tail));
         }
+    }
+
+    #[test]
+    fn popover_below_bubble_points_up_and_fits_the_destination_dpi() {
+        let area = WorkArea::new(-1920, 0, 1920, 1040);
+        let size = WindowSize::new(410, 300).scaled(1.5);
+        let placement = place_popover_for_bubble(
+            WindowPoint::new(-100, 16),
+            WindowSize::new(84, 84),
+            size,
+            area,
+            16,
+            1.5,
+        );
+        assert_eq!(size, WindowSize::new(615, 450));
+        assert_eq!(placement.position.y, 118);
+        assert!(placement.position.x + size.width <= area.right() - 16);
+        assert_eq!(placement.position.x + placement.tail_x, -58);
+        assert!(placement.tail_on_top);
     }
 }

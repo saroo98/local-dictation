@@ -11,14 +11,17 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{GetLastError, GlobalFree, HGLOBAL, HWND, LPARAM, LRESULT, NO_ERROR, WPARAM},
     System::{
+        DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
             JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
             TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
+        Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT},
+        Ole::CF_UNICODETEXT,
         Threading::{
             CreateProcessW, GetCurrentThreadId, GetExitCodeProcess, ResumeThread, TerminateProcess,
             WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
@@ -29,7 +32,7 @@ use windows_sys::Win32::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
             EnumChildWindows, GetWindowThreadProcessId, RemovePropW, SetPropW, MA_NOACTIVATE,
-            WM_MOUSEACTIVATE, WM_NCDESTROY, WM_PARENTNOTIFY,
+            WM_CREATE, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_PARENTNOTIFY,
         },
     },
 };
@@ -45,6 +48,80 @@ pub(crate) struct ManagedTree {
 
 fn last_error(context: &str) -> String {
     format!("{context}: {}", std::io::Error::last_os_error())
+}
+
+struct ClipboardText(HGLOBAL);
+
+impl Drop for ClipboardText {
+    fn drop(&mut self) {
+        unsafe { GlobalFree(self.0) };
+    }
+}
+
+impl ClipboardText {
+    fn new(text: &str) -> Result<Self, String> {
+        if text.is_empty() || text.contains('\0') {
+            return Err("The transcript is empty or contains a null character.".to_string());
+        }
+        let mut units = Vec::with_capacity(text.len() + 1);
+        for unit in text.encode_utf16() {
+            if unit == b'\n' as u16 && units.last() != Some(&(b'\r' as u16)) {
+                units.push(b'\r' as u16);
+            }
+            units.push(unit);
+        }
+        units.push(0);
+        unsafe {
+            let handle = GlobalAlloc(
+                GMEM_MOVEABLE | GMEM_ZEROINIT,
+                std::mem::size_of_val(units.as_slice()),
+            );
+            if handle.is_null() {
+                return Err(last_error("Could not allocate clipboard memory"));
+            }
+            let data = Self(handle);
+            let buffer = GlobalLock(handle).cast::<u16>();
+            if buffer.is_null() {
+                return Err(last_error("Could not access clipboard memory"));
+            }
+            buffer.copy_from_nonoverlapping(units.as_ptr(), units.len());
+            if GlobalUnlock(handle) == 0 && GetLastError() != NO_ERROR {
+                return Err(last_error("Could not unlock clipboard memory"));
+            }
+            Ok(data)
+        }
+    }
+}
+
+pub(crate) fn copy_transcript(hwnd: HWND, text: &str) -> Result<(), String> {
+    if hwnd.is_null() {
+        return Err("No window is available to copy the transcript.".to_string());
+    }
+    // Prepare the full payload before taking the clipboard away from its current owner.
+    let data = ClipboardText::new(text)?;
+    for attempt in 0..6 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        unsafe {
+            if OpenClipboard(hwnd) == 0 {
+                continue;
+            }
+            let copied = EmptyClipboard() != 0
+                && !SetClipboardData(u32::from(CF_UNICODETEXT), data.0).is_null();
+            let closed = CloseClipboard() != 0;
+            if !copied {
+                return Err("Windows could not copy the transcript. Try again.".to_string());
+            }
+            // SetClipboardData transferred ownership even if CloseClipboard failed.
+            std::mem::forget(data);
+            if !closed {
+                return Err(last_error("Could not close the clipboard"));
+            }
+            return Ok(());
+        }
+    }
+    Err("Clipboard is busy. Try copying again.".to_string())
 }
 
 fn wide(value: &OsStr) -> Result<Vec<u16>, String> {
@@ -261,8 +338,8 @@ unsafe extern "system" fn utility_window_proc(
         // Keep the pointer event while preserving the external editor's activation.
         return MA_NOACTIVATE as LRESULT;
     }
-    if message == WM_PARENTNOTIFY {
-        EnumChildWindows(hwnd, Some(install_child_guard), 0);
+    if message == WM_PARENTNOTIFY && wparam as u16 == WM_CREATE as u16 {
+        install_child_guard(lparam as HWND, 0);
     }
     if message == WM_NCDESTROY {
         RemoveWindowSubclass(hwnd, Some(utility_window_proc), UTILITY_SUBCLASS_ID);
@@ -303,6 +380,22 @@ mod tests {
     };
 
     #[test]
+    fn clipboard_payload_uses_terminated_unicode_without_opening_the_clipboard() {
+        use windows_sys::Win32::System::Memory::GlobalSize;
+        assert!(ClipboardText::new("").is_err());
+        assert!(ClipboardText::new("cut\0off").is_err());
+        let text = ClipboardText::new("one\n📝\r\nسلام").unwrap();
+        let expected: Vec<_> = "one\r\n📝\r\nسلام\0".encode_utf16().collect();
+        unsafe {
+            assert!(GlobalSize(text.0) >= std::mem::size_of_val(expected.as_slice()));
+            let buffer = GlobalLock(text.0).cast::<u16>();
+            assert!(!buffer.is_null());
+            assert_eq!(std::slice::from_raw_parts(buffer, expected.len()), expected);
+            GlobalUnlock(text.0);
+        }
+    }
+
+    #[test]
     fn windows_argument_quoting_preserves_spaces_quotes_and_backslashes() {
         let quoted = quote_argument(OsStr::new("a b\\\"c\\")).unwrap();
         assert_eq!(String::from_utf16(&quoted).unwrap(), "\"a b\\\\\\\"c\\\\\"");
@@ -332,22 +425,27 @@ mod tests {
                 null(),
             );
             assert!(!parent.is_null());
-            let child = CreateWindowExW(
-                0,
-                class.as_ptr(),
-                null(),
-                WS_CHILD,
-                0,
-                0,
-                56,
-                56,
-                parent,
-                null_mut(),
-                null_mut(),
-                null(),
-            );
+            let create_child = || {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    null(),
+                    WS_CHILD,
+                    0,
+                    0,
+                    56,
+                    56,
+                    parent,
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                )
+            };
+            let child = create_child();
             assert!(!child.is_null());
             guard_utility_window(parent).unwrap();
+            let new_child = create_child();
+            assert!(!new_child.is_null());
             let marker = wide(OsStr::new("LocalDictationNativeWindow")).unwrap();
             assert_eq!(GetPropW(parent, marker.as_ptr()) as usize, 1);
             assert_eq!(
@@ -356,6 +454,10 @@ mod tests {
             );
             assert_eq!(
                 SendMessageW(child, WM_MOUSEACTIVATE, parent as usize, 0),
+                MA_NOACTIVATE as isize
+            );
+            assert_eq!(
+                SendMessageW(new_child, WM_MOUSEACTIVATE, parent as usize, 0),
                 MA_NOACTIVATE as isize
             );
             assert_ne!(DestroyWindow(parent), 0);
