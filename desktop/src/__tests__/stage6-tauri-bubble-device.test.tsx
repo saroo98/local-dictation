@@ -262,6 +262,22 @@ describe('stage 6 device and Tauri surfaces', () => {
     expect(bridge.getState).not.toHaveBeenCalled()
   })
 
+  it('keeps the latest transcript accessible without reading history until preview is requested', async () => {
+    const bridge = createBridge({
+      onState: (listener) => {
+        listener({ ...idleState, latestTranscript: 'Just dictated.' })
+        return () => {}
+      },
+    })
+    renderWithBridge(<RecordingPage />, bridge)
+    expect(await screen.findByText('Just dictated.')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Copy last' })).toBeEnabled()
+    expect(bridge.getHistory).not.toHaveBeenCalled()
+    await userEvent.setup().click(screen.getByText(/Floating bubble and transcript popover preview/))
+    expect(await screen.findByText('Recent transcript')).toBeVisible()
+    expect(bridge.getHistory).toHaveBeenCalledOnce()
+  })
+
   it('Recording page treats backend startup as starting and does not request app state yet', async () => {
     const bridge = createBridge({
       getBackendStatus: vi.fn(async () => starting),

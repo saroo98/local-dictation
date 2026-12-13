@@ -21,6 +21,7 @@ export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
   const runtimeLabel = getBridgeRuntimeLabel()
   const { state, backendReady, backendStatus } = useRuntimeState()
   const [pending, setPending] = useState(false)
+  const [showPreview, setShowPreview] = useState(runtimeLabel !== 'Local bridge')
   const actionPending = useRef(false)
   const isBrowserMockBackend = backendStatus?.health?.backend_owner === 'browser-mock'
   const isLocalBridge = runtimeLabel === 'Local bridge' || (backendStatus !== null && !isBrowserMockBackend)
@@ -30,7 +31,7 @@ export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
     state.error || state.connected === false || (state.recording_ready === false && !state.loading)
   )
   const recordingDisabled = pending || !canReadRuntimeState
-  const { entries } = useHistory(bridge, canReadRuntimeState, state?.history_revision)
+  const { entries } = useHistory(bridge, showPreview && canReadRuntimeState, state?.history_revision)
 
   async function toggleRecording() {
     if (!state || actionPending.current || recordingDisabled || state.loading || state.transcribing || state.recording_ready === false) return
@@ -74,61 +75,54 @@ export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
       : `${backendStatus?.message ?? 'Backend not running.'} Open Help/About for backend recovery controls.`
 
   return (
-    <div>
-      <PageHeader
-        title="Recording"
-        description={
-          runtimeLabel === 'Local bridge'
-            ? 'Record and transcribe speech locally.'
-            : 'Browser review uses the mock bridge. Run inside Tauri with the Python app running for real controls.'
-        }
-      />
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_420px]">
-        <div className="space-y-5">
-          <Card className="ld-card-shadow">
-            <CardContent className="flex flex-col items-center gap-5 p-8 text-center">
-              {showBackendAlert ? (
-                <Alert>
-                  <AlertTitle>{backendAlertTitle}</AlertTitle>
-                  <AlertDescription>{backendAlertDescription}</AlertDescription>
-                </Alert>
-              ) : null}
-              {showRecordingAlert ? (
-                <Alert>
-                  <AlertTitle>{state.connected === false ? 'Backend disconnected' : 'Recording needs attention'}</AlertTitle>
-                  <AlertDescription>
-                    {state.connection_error || state.error || 'Recording resources are unavailable. Check Models and your microphone settings.'}
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {state.recording_ready === false ? <Button variant="outline" disabled={pending || Boolean(state.loading) || state.connected === false} onClick={() => void retryResources()}>Retry resources</Button> : null}
-                      <Button variant="outline" onClick={() => navigate('models')}>Open Models</Button>
-                      <Button variant="outline" onClick={() => navigate('settings')}>Open Settings</Button>
-                    </div>
-                  </AlertDescription>
-                </Alert>
-              ) : null}
-              <RecordButton
-                state={state}
-                onToggle={() => void toggleRecording()}
-                disabled={recordingDisabled}
-              />
-              <div>
-                <p className="font-medium">Click once to record, click again to stop.</p>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {runtimeLabel === 'Local bridge'
-                    ? 'If the text doesn’t paste automatically, click an editable field or copy the transcript below.'
-                    : 'The mock flow transcribes after stop and keeps output clipboard-ready.'}
-                </p>
-              </div>
-            </CardContent>
-          </Card>
-          <RecordingStatusCard state={state} mock={!isLocalBridge} />
-          <TranscriptPreview text={state?.latestTranscript ?? ''} onOpenHistory={() => navigate('history')} />
-        </div>
-        <div>
-          <p className="mb-3 text-sm font-medium text-muted-foreground">Floating bubble and transcript popover preview</p>
-          <BubblePreview entries={entries} />
-        </div>
+    <div className="mx-auto max-w-5xl space-y-5">
+      {runtimeLabel !== 'Local bridge' && (
+        <PageHeader title="Recording" description="Browser review uses the mock bridge. Run inside Tauri with the Python app running for real controls." />
+      )}
+      {showBackendAlert ? (
+        <Alert>
+          <AlertTitle>{backendAlertTitle}</AlertTitle>
+          <AlertDescription>{backendAlertDescription}</AlertDescription>
+        </Alert>
+      ) : null}
+      {showRecordingAlert ? (
+        <Alert>
+          <AlertTitle>{state.connected === false ? 'Backend disconnected' : 'Recording needs attention'}</AlertTitle>
+          <AlertDescription>
+            {state.connection_error || state.error || 'Recording resources are unavailable. Check Models and your microphone settings.'}
+            <div className="mt-3 flex flex-wrap gap-2">
+              {state.recording_ready === false ? <Button variant="outline" disabled={pending || Boolean(state.loading) || state.connected === false} onClick={() => void retryResources()}>Retry resources</Button> : null}
+              <Button variant="outline" onClick={() => navigate('models')}>Open Models</Button>
+              <Button variant="outline" onClick={() => navigate('settings')}>Open Settings</Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      <div className="grid gap-5 md:grid-cols-2">
+        <Card className="ld-card-shadow flex items-center justify-center">
+          <CardContent className="flex flex-col items-center gap-4 p-5 text-center lg:flex-row lg:text-left">
+            <RecordButton
+              state={state}
+              onToggle={() => void toggleRecording()}
+              disabled={recordingDisabled}
+            />
+            <div>
+              <p className="font-medium">Click once to record and again to stop.</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {runtimeLabel === 'Local bridge'
+                  ? 'To paste manually, copy the transcript below.'
+                  : 'The mock flow transcribes after stop and keeps output clipboard-ready.'}
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+        <RecordingStatusCard state={state} mock={!isLocalBridge} />
       </div>
+      <TranscriptPreview text={state?.latestTranscript ?? ''} onOpenHistory={() => navigate('history')} />
+      <details open={showPreview} onToggle={(event) => setShowPreview(event.currentTarget.open)}>
+        <summary className="cursor-pointer text-sm font-medium text-muted-foreground">Floating bubble and transcript popover preview</summary>
+        {showPreview && <div className="mt-3 max-w-md"><BubblePreview entries={entries} /></div>}
+      </details>
     </div>
   )
 }
