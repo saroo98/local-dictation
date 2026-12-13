@@ -2032,9 +2032,10 @@ def audio_callback(indata, frames, time_info, status) -> None:
                 recording_status_events.append(f"heartbeat: frames={frames} callback_chunks={recording_callback_chunks}")
 
 
-def audio_is_too_quiet(audio: np.ndarray) -> bool:
+def prepare_speech(audio: np.ndarray) -> Optional[np.ndarray]:
+    """Leave normal recordings alone and check faint speech before discarding it."""
     if audio.size == 0:
-        return True
+        return None
 
     samples = np.asarray(audio, dtype=np.float32).reshape(-1)
     # Accumulate in double precision without allocating a second recording.
@@ -2042,7 +2043,25 @@ def audio_is_too_quiet(audio: np.ndarray) -> bool:
     rms = math.sqrt(energy / samples.size)
     log(f"Audio RMS: {rms:.6f}")
 
-    return rms < config.MIN_AUDIO_RMS
+    if not math.isfinite(rms) or rms < 1 / 32768:
+        return None
+    if rms >= config.MIN_AUDIO_RMS:
+        return samples
+
+    # Low microphone gain and pauses can put clear speech under the RMS floor.
+    # Only this path loads the bundled detector. Check bounded windows and
+    # keep the entire recording, including pauses, if we find any speech.
+    from faster_whisper.vad import get_speech_timestamps
+
+    peak = max(abs(float(samples.min())), abs(float(samples.max())))
+    gain = np.float32(min(0.03 / rms, 0.95 / peak))
+    window = config.SAMPLE_RATE * 15
+    overlap = config.SAMPLE_RATE // 2
+    for offset in range(0, samples.size, window):
+        block = samples[max(0, offset - overlap):offset + window] * gain
+        if get_speech_timestamps(block, min_speech_duration_ms=100, min_silence_duration_ms=150):
+            return block if block.size == samples.size else samples * gain
+    return None
 
 
 def transcribe_audio(audio: np.ndarray) -> str:
@@ -2062,7 +2081,8 @@ def transcribe_audio(audio: np.ndarray) -> str:
         log("Audio too short; ignoring.")
         return ""
 
-    if audio_is_too_quiet(audio):
+    audio = prepare_speech(audio)
+    if audio is None:
         log("Audio too quiet; ignoring.")
         return ""
 

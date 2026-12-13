@@ -129,6 +129,7 @@ Write-Host "Target triple: $TargetTriple"
     --onedir `
     --noupx `
     --windowed `
+    --collect-data faster_whisper `
     --name local-dictation-backend `
     --icon $Icon `
     --distpath $DistDir `
