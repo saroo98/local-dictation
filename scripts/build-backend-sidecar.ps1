@@ -11,9 +11,7 @@ $CudaDir = Join-Path $RepoRoot "build\cuda"
 $CudaLibraries = @(
     'cublas\bin\cublas64_12.dll'
     'cublas\bin\cublasLt64_12.dll'
-    'cublas\bin\nvblas64_12.dll'
     'cuda_nvrtc\bin\nvrtc64_120_0.dll'
-    'cuda_nvrtc\bin\nvrtc64_120_0.alt.dll'
     'cuda_nvrtc\bin\nvrtc-builtins64_129.dll'
     'cuda_runtime\bin\cudart64_12.dll'
 )
@@ -127,12 +125,19 @@ Write-Host "Using Python: $Python"
 Write-Host "Using PyInstaller: $PyInstallerVersion"
 Write-Host "Target triple: $TargetTriple"
 
+# Skip the setuptools startup hook, PyAutoGUI's optional screenshot and
+# inspection tools and the unused AVIF codec. The app uses only hotkey().
 & $Python -m PyInstaller `
     --noconfirm `
     --clean `
     --onedir `
     --noupx `
     --windowed `
+    --exclude-module setuptools `
+    --exclude-module mouseinfo `
+    --exclude-module pygetwindow `
+    --exclude-module pyscreeze `
+    --exclude-module PIL._avif `
     --collect-data faster_whisper `
     --name local-dictation-backend `
     --icon $Icon `
@@ -151,6 +156,13 @@ if (-not (Test-Path -LiteralPath $BuiltExe -PathType Leaf)) {
 }
 if (-not (Test-Path -LiteralPath (Join-Path $BuiltRuntime "base_library.zip") -PathType Leaf)) {
     throw "PyInstaller did not produce the expected runtime: $BuiltRuntime"
+}
+
+# The pinned ONNX Runtime wheel embeds its engine in the Python extension.
+# Its extra standalone C API is collected by a wildcard hook.
+$StandaloneOrt = Join-Path $BuiltRuntime "onnxruntime\capi\onnxruntime.dll"
+if (Test-Path -LiteralPath $StandaloneOrt -PathType Leaf) {
+    Remove-Item -LiteralPath $StandaloneOrt
 }
 
 # Debug runs the staged executable directly. Replace its sibling runtime as a unit
