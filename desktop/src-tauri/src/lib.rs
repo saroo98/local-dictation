@@ -313,6 +313,15 @@ fn bridge_request_at(
     request: &str,
     timeout: Duration,
 ) -> Result<String, BridgeError> {
+    bridge_request_with_limits(address, request, CONNECT_TIMEOUT, timeout)
+}
+
+fn bridge_request_with_limits(
+    address: SocketAddr,
+    request: &str,
+    connect_timeout: Duration,
+    timeout: Duration,
+) -> Result<String, BridgeError> {
     if request.len() > MAX_REQUEST_BYTES {
         return Err(BridgeError::failure(
             "Local bridge request exceeds 65536 bytes.",
@@ -320,7 +329,7 @@ fn bridge_request_at(
     }
     let deadline = Instant::now() + timeout;
     let mut stream =
-        TcpStream::connect_timeout(&address, CONNECT_TIMEOUT.min(timeout)).map_err(|error| {
+        TcpStream::connect_timeout(&address, connect_timeout.min(timeout)).map_err(|error| {
             BridgeError {
                 // Windows can time out before reporting refusal on a closed
                 // loopback port. A timeout after connection stays unhealthy.
@@ -400,12 +409,83 @@ fn bridge_request_at(
 }
 
 fn health_from_bridge() -> Result<BackendHealth, BridgeError> {
-    let response = bridge_request_at(
-        control_address(),
+    health_at(control_address(), CONNECT_TIMEOUT)
+}
+
+fn health_at(address: SocketAddr, connect_timeout: Duration) -> Result<BackendHealth, BridgeError> {
+    let response = bridge_request_with_limits(
+        address,
         r#"{"cmd":"health","args":{}}"#,
+        connect_timeout,
         CONTROL_TIMEOUT,
     )?;
     parse_backend_health(&response)
+}
+
+#[cfg(windows)]
+fn loopback_port_available(address: SocketAddr) -> bool {
+    use windows_sys::Win32::Networking::WinSock::{
+        bind, closesocket, setsockopt, WSACleanup, WSASocketW, WSAStartup, AF_INET, INVALID_SOCKET,
+        SOCKADDR_IN, SOCK_STREAM, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, WSA_FLAG_NO_HANDLE_INHERIT,
+    };
+
+    let SocketAddr::V4(address) = address else {
+        return false;
+    };
+    if !address.ip().is_loopback() {
+        return false;
+    }
+    let mut local = SOCKADDR_IN {
+        sin_family: AF_INET,
+        sin_port: address.port().to_be(),
+        ..Default::default()
+    };
+    local.sin_addr.S_un.S_addr = u32::from_ne_bytes(address.ip().octets());
+    // Never listen, reuse a binding or hold the socket while launching the backend.
+    unsafe {
+        if WSAStartup(0x0202, &mut Default::default()) != 0 {
+            return false;
+        }
+        let probe = WSASocketW(
+            AF_INET.into(),
+            SOCK_STREAM,
+            0,
+            std::ptr::null(),
+            0,
+            WSA_FLAG_NO_HANDLE_INHERIT,
+        );
+        let mut available = false;
+        if probe != INVALID_SOCKET {
+            let exclusive = 1i32;
+            available = setsockopt(
+                probe,
+                SOL_SOCKET,
+                SO_EXCLUSIVEADDRUSE,
+                (&exclusive as *const i32).cast(),
+                size_of::<i32>() as i32,
+            ) == 0
+                && bind(
+                    probe,
+                    (&local as *const SOCKADDR_IN).cast(),
+                    size_of::<SOCKADDR_IN>() as i32,
+                ) == 0;
+            closesocket(probe);
+        }
+        WSACleanup();
+        available
+    }
+}
+
+fn health_before_start(address: SocketAddr, owned: bool) -> Result<BackendHealth, BridgeError> {
+    #[cfg(windows)]
+    if !owned {
+        // Retry a slow connection at the normal deadline unless an exclusive bind confirms vacancy.
+        match health_at(address, Duration::from_millis(20)) {
+            Err(error) if error.unavailable && !loopback_port_available(address) => {}
+            result => return result,
+        }
+    }
+    health_at(address, CONNECT_TIMEOUT)
 }
 
 fn parse_backend_health(response: &str) -> Result<BackendHealth, BridgeError> {
@@ -1225,7 +1305,7 @@ fn stop_managed_launch(
 fn start_backend_blocking(app: &tauri::AppHandle) -> Result<BackendStatus, String> {
     let manager = app.state::<Mutex<BackendManager>>();
     let snapshot = refresh_managed_launch(&manager)?;
-    match health_from_bridge() {
+    match health_before_start(control_address(), snapshot.owned()) {
         Ok(health) => {
             let snapshot = record_health(&manager, &health)?;
             return Ok(status_ready(health, &snapshot));
@@ -1394,12 +1474,13 @@ fn show_bubble_window(
     y: Option<i32>,
 ) -> Result<(), String> {
     let bubble = webview_window(app, BUBBLE_WINDOW_LABEL)?;
+    let current = bubble
+        .outer_position()
+        .ok()
+        .map(|position| WindowPoint::new(position.x, position.y));
     let saved = match (x, y) {
         (Some(x), Some(y)) => Some(WindowPoint::new(x, y)),
-        _ => bubble
-            .outer_position()
-            .ok()
-            .map(|position| WindowPoint::new(position.x, position.y)),
+        _ => current,
     };
     let area = saved
         .filter(|point| saved_bubble_position_is_usable(*point))
@@ -1411,11 +1492,13 @@ fn show_bubble_window(
         physical_window_size(&bubble)?,
         WINDOW_SAFE_MARGIN,
     );
-    bubble
-        .set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
-            position.x, position.y,
-        )))
-        .map_err(|error| error.to_string())?;
+    if current != Some(position) {
+        bubble
+            .set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+                position.x, position.y,
+            )))
+            .map_err(|error| error.to_string())?;
+    }
     set_window_visibility(&bubble, true)
 }
 
@@ -1895,6 +1978,50 @@ mod tests {
             error.unavailable,
             "Missing loopback endpoint was classified as an incompatible process: {error:?}"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn prelaunch_probe_releases_the_port_and_only_shortens_an_empty_port_check() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        assert!(!loopback_port_available(address));
+        drop(listener);
+        assert!(loopback_port_available(address));
+
+        let start = Instant::now();
+        let empty = health_before_start(address, false).unwrap_err();
+        let fast = start.elapsed();
+        let start = Instant::now();
+        let owned = health_before_start(address, true).unwrap_err();
+        let normal = start.elapsed();
+        assert!(empty.unavailable && owned.unavailable);
+        assert!(fast < CONNECT_TIMEOUT, "empty port check took {fast:?}");
+        eprintln!("Empty loopback port: initial {fast:?}, owned {normal:?}");
+        let _rebound = TcpListener::bind(address).unwrap();
+    }
+
+    #[test]
+    fn prelaunch_health_waits_for_independent_backend_and_rejects_silent_listeners() {
+        let (address, worker) = response_server(|mut socket| {
+            thread::sleep(Duration::from_millis(100));
+            writeln!(socket, "{}", health_response(4, None)).unwrap();
+        });
+        let health = health_before_start(address, false).unwrap();
+        assert!(!status_ready(health, &BackendManager::default()).owned);
+        worker.join().unwrap();
+
+        let (address, worker) = response_server(|mut socket| {
+            socket.set_read_timeout(Some(CONTROL_TIMEOUT * 2)).unwrap();
+            let _ = socket.read(&mut [0]);
+        });
+        let error = health_before_start(address, false).unwrap_err();
+        assert!(!error.unavailable);
+        assert_eq!(
+            status_from_health_error(&error, &BackendManager::default()).status,
+            "unhealthy"
+        );
+        worker.join().unwrap();
     }
 
     #[test]

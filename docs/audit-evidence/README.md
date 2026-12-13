@@ -1,5 +1,11 @@
 # Audit evidence
 
+The December Windows measurements are in [windows-performance.json](windows-performance.json)
+and [windows-performance-030.json](windows-performance-030.json). The
+[English model screen](english-starter-screen.csv) records repository revisions,
+metadata and screening reasons. Read the [0.3.0 report](../windows-performance-030.md)
+for selection criteria, recognition tests and limitations.
+
 These files distinguish the 2026-10-02 baseline audit of `462ce340` from its
 authorized implementation. They contain dependency/check metadata and synthetic
 test output. The current result is described in `../verification.md`.

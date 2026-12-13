@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import traceback
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -75,6 +76,7 @@ from control_bridge import ControlCommandRouter
 import icons
 import settings
 import persistence
+from starter import StarterEnglish
 import numpy as np
 import pyautogui
 import pyperclip
@@ -117,12 +119,21 @@ for _stream_name in ("stdout", "stderr"):
 # Global state
 # ---------------------------------------------------------------------
 
+@dataclass
+class PasteTarget:
+    session_id: int
+    click_point: Optional[tuple[int, int]] = None
+    ready_at: float = 0.0
+    identity: Optional[tuple[int, tuple[int, ...]]] = None
+
+
 recording = False
 transcribing = False
+no_speech = False
 waiting_for_target_click = False
-paste_after_transcription = False
-# None permits a retry after a busy clipboard. Zero means ownership could not be verified.
+paste_after_transcription: Optional[PasteTarget] = None
 pending_clipboard_sequence: Optional[int] = None
+pending_clipboard_retry = False
 
 audio_chunks: List[np.ndarray] = []
 latest_transcript: Optional[str] = None
@@ -153,7 +164,7 @@ left_button_down = False
 long_press_quit_triggered = False
 
 active_device = "unknown"
-model: Optional[WhisperModel] = None
+model: Optional[WhisperModel | StarterEnglish] = None
 control_stop_event: Optional[threading.Event] = None
 history_panel: Optional[tk.Toplevel] = None
 quick_history_popover: Optional[tk.Toplevel] = None
@@ -372,6 +383,9 @@ def log_app_environment(initial_action: str) -> None:
 def parse_cli_action(argv: Sequence[str]) -> str:
     if not argv:
         return "run-app"
+
+    if len(argv) == 2 and argv[0] == "--transcribe-wav" and argv[1]:
+        return "transcribe-wav"
 
     if len(argv) == 1 and argv[0] == "--toggle-record":
         return "toggle-record"
@@ -1064,6 +1078,7 @@ def control_state_data(*, include_transcript: bool = True, after_revision: int |
         is_recording = recording
         is_transcribing = transcribing
         is_waiting = waiting_for_target_click
+        last_was_empty = no_speech
         transcript = latest_transcript if include_transcript else None
         is_loading = loading
         ready = is_recording or (not is_loading and model is not None and microphone_active())
@@ -1077,6 +1092,7 @@ def control_state_data(*, include_transcript: bool = True, after_revision: int |
         "recording": is_recording,
         "transcribing": is_transcribing,
         "waiting_for_target_click": is_waiting,
+        "no_speech": last_was_empty,
         "status": "error" if error and not (is_recording or is_transcribing or is_waiting) else control_state_status(
             is_recording=is_recording,
             is_transcribing=is_transcribing,
@@ -1169,6 +1185,7 @@ def control_set_settings(args: dict) -> dict:
         for key, value in requested.items():
             if key not in settings.DEFAULT_SETTINGS or cleaned[key] != value:
                 raise ValueError(f"Invalid setting: {key}")
+        settings.validate_model_language(cleaned)
         if cleaned['hotkey'] and not is_valid_hotkey(cleaned['hotkey']):
             raise ValueError("Invalid global shortcut.")
         hotkey_changed = cleaned['hotkey'] != previous['hotkey']
@@ -1178,7 +1195,9 @@ def control_set_settings(args: dict) -> dict:
         )
         mode = cleaned['device_mode']
         device_changed = mode != previous['device_mode'] and not (
-            model is not None and (mode == active_device or (mode == 'auto' and active_device == 'cuda'))
+            model is not None and (
+                mode == active_device or (mode == 'auto' and (active_device == 'cuda' or isinstance(model, StarterEnglish)))
+            )
         )
         reload_needed = model_changed or device_changed or (model is None and 'model' in requested)
         if cleaned['model'] != previous['model'] and not settings.model_is_available_locally(cleaned['model'], custom_models=cleaned.get('custom_models')):
@@ -1276,8 +1295,9 @@ def control_schedule_recording_action(command: str) -> dict:
 
 
 def control_clear_history() -> List[dict]:
-    global history_revision, history_write_error, latest_transcript, waiting_for_target_click
+    global history_revision, history_write_error, latest_transcript, waiting_for_target_click, no_speech
     global current_recording_session_id, operation_error, pending_clipboard_sequence
+    global paste_after_transcription, pending_clipboard_retry
     history_path = config.TRANSCRIPT_HISTORY_FILE
     with history_lock:
         persistence.atomic_write_json(history_path, [], recover=True)
@@ -1285,8 +1305,11 @@ def control_clear_history() -> List[dict]:
             history_revision += 1
             history_write_error = ""
             latest_transcript = None
+            no_speech = False
             waiting_for_target_click = False
+            paste_after_transcription = None
             pending_clipboard_sequence = None
+            pending_clipboard_retry = False
             if not recording and not transcribing:
                 current_recording_session_id = 0  # Invalidate queued delivery of the cleared result.
             if operation_error in (CLIPBOARD_ERROR, PASTE_ERROR):
@@ -1326,6 +1349,8 @@ def control_download_model(args: dict) -> dict:
     choice = str(args.get("choice", "")).strip() if isinstance(args, dict) else ""
     if choice not in settings.model_choices(SETTINGS.get("custom_models")):
         raise ValueError("Unknown model choice.")
+    if settings.is_starter_model(choice, SETTINGS.get("custom_models")):
+        raise ValueError("Starter English is included with the app.")
 
     with model_download_status_lock:
         if model_download_status.get(choice, {}).get('status') == 'downloading':
@@ -1354,17 +1379,20 @@ def control_download_model(args: dict) -> dict:
     return {"choice": choice, "status": "downloading"}
 
 
-def model_path_for_choice(choice: str) -> str:
-    details = settings.model_tier_details(
-        choice,
-        custom_models=SETTINGS.get("custom_models"),
-    )
-    cache_dir = Path(str(details["cache_dir"]))
-    if details["source_type"] == "local":
-        return str(cache_dir)
-    if details["available"] or cache_dir.exists():
-        return str(cache_dir)
-    return str(settings.huggingface_cache_root())
+def model_path_for_choice(choice: str, *, for_open: bool = False) -> str:
+    custom = SETTINGS.get("custom_models")
+    if settings.is_starter_model(choice, custom):
+        return str(settings.local_model_path(choice, custom))
+    source = settings.custom_model_source(choice, custom)
+    if source and not settings.is_hugging_face_repo_id(source):
+        path = Path(source)
+        if for_open and not path.is_dir():
+            raise ValueError("Local model folder unavailable. Reconnect the drive or restore the folder.")
+    else:
+        path = settings.repo_cache_dir(settings.model_tier_to_repo(choice, custom))
+        if for_open:
+            path.mkdir(parents=True, exist_ok=True)
+    return str(path)
 
 
 def control_open_model_folder(args: dict) -> str:
@@ -1372,11 +1400,10 @@ def control_open_model_folder(args: dict) -> str:
     if choice not in settings.model_choices(SETTINGS.get("custom_models")):
         raise ValueError("Unknown model choice.")
 
-    path = Path(model_path_for_choice(choice))
-    path.mkdir(parents=True, exist_ok=True)
-    os.startfile(str(path))
+    path = model_path_for_choice(choice, for_open=True)
+    os.startfile(path)
     log(f"Model folder opened from local bridge: {path}")
-    return str(path)
+    return path
 
 
 def control_copy_model_path(args: dict) -> str:
@@ -1400,7 +1427,7 @@ def control_add_custom_model(args: dict) -> dict:
 
     current_custom = list(SETTINGS.get("custom_models", []))
     normalized = settings.normalize_custom_models(
-        current_custom + [{"name": name, "source": source}]
+        current_custom + [{"name": name, "source": source}], registered=current_custom
     )
     if len(normalized) == len(current_custom):
         raise ValueError("Use a unique name and a valid Hugging Face repo ID or faster-whisper model folder.")
@@ -1787,6 +1814,10 @@ def memory_exhausted(exc: Exception) -> bool:
 
 
 def build_model(values: dict) -> tuple:
+    settings.validate_model_language(values)
+    if settings.is_starter_model(values.get("model"), values.get("custom_models")):
+        path = settings.local_model_path(values["model"], values.get("custom_models"))
+        return StarterEnglish(path, threads=min(4, os.cpu_count() or 1)), "cpu"
     device_mode = values['device_mode']
     log(f"Loading model on device mode {device_mode}")
 
@@ -1821,7 +1852,7 @@ def build_model(values: dict) -> tuple:
     return loaded_model, 'cpu'
 
 
-def load_model() -> WhisperModel:
+def load_model() -> WhisperModel | StarterEnglish:
     global active_device
     loaded_model, device = build_model(dict(SETTINGS))
     active_device = device
@@ -2016,9 +2047,10 @@ def audio_callback(indata, frames, time_info, status) -> None:
                 recording_status_events.append(f"heartbeat: frames={frames} callback_chunks={recording_callback_chunks}")
 
 
-def audio_is_too_quiet(audio: np.ndarray) -> bool:
+def prepare_speech(audio: np.ndarray) -> Optional[np.ndarray]:
+    """Leave normal recordings alone and check faint speech before discarding it."""
     if audio.size == 0:
-        return True
+        return None
 
     samples = np.asarray(audio, dtype=np.float32).reshape(-1)
     # Accumulate in double precision without allocating a second recording.
@@ -2026,7 +2058,25 @@ def audio_is_too_quiet(audio: np.ndarray) -> bool:
     rms = math.sqrt(energy / samples.size)
     log(f"Audio RMS: {rms:.6f}")
 
-    return rms < config.MIN_AUDIO_RMS
+    if not math.isfinite(rms) or rms < 1 / 32768:
+        return None
+    if rms >= config.MIN_AUDIO_RMS:
+        return samples
+
+    # Low microphone gain and pauses can put clear speech under the RMS floor.
+    # Only this path loads the bundled detector. Check bounded windows and
+    # keep the entire recording, including pauses, if we find any speech.
+    from faster_whisper.vad import get_speech_timestamps
+
+    peak = max(abs(float(samples.min())), abs(float(samples.max())))
+    gain = np.float32(min(0.03 / rms, 0.95 / peak))
+    window = config.SAMPLE_RATE * 15
+    overlap = config.SAMPLE_RATE // 2
+    for offset in range(0, samples.size, window):
+        block = samples[max(0, offset - overlap):offset + window] * gain
+        if get_speech_timestamps(block, min_speech_duration_ms=100, min_silence_duration_ms=150):
+            return block if block.size == samples.size else samples * gain
+    return None
 
 
 def transcribe_audio(audio: np.ndarray) -> str:
@@ -2046,11 +2096,14 @@ def transcribe_audio(audio: np.ndarray) -> str:
         log("Audio too short; ignoring.")
         return ""
 
-    if audio_is_too_quiet(audio):
+    current = model
+    if isinstance(current, StarterEnglish):
+        return current.transcribe(audio, prepare_speech)
+    audio = prepare_speech(audio)
+    if audio is None:
         log("Audio too quiet; ignoring.")
         return ""
 
-    current = model
     try:
         return decode_transcript(current, audio)
     except (RuntimeError, MemoryError) as exc:
@@ -2068,10 +2121,47 @@ def transcribe_audio(audio: np.ndarray) -> str:
     return text
 
 
+def with_shared_first_window(loaded_model: WhisperModel) -> WhisperModel:
+    """Share the first encoder pass between detection and decoding for this call only."""
+    from faster_whisper.audio import pad_or_trim
+
+    # A shallow copy shares the native model. Keep both the temporary hooks and
+    # their encoder output local to one transcription, including lazy segments.
+    decoder = copy(loaded_model)
+    first = None
+
+    def detect_language(*, features, **options):
+        nonlocal first
+        # faster-whisper 1.2.1 excludes the final analysis frame when decoding.
+        window = pad_or_trim(features[..., :-1])
+        encoded = loaded_model.encode(window)
+        first = (window, encoded)
+        scores = loaded_model.model.detect_language(encoded)[0]
+        token, probability = scores[0]
+        # For uncertain short speech keep the original detector's extra frame.
+        if probability < 0.95 and features.shape[-1] <= window.shape[-1]:
+            return loaded_model.detect_language(features=features, **options)
+        return token[2:-2], probability, [(t[2:-2], p) for t, p in scores]
+
+    def encode(window):
+        nonlocal first
+        cached, first = first, None
+        if cached is not None and np.array_equal(window, cached[0]):
+            return cached[1]
+        return loaded_model.encode(window)
+
+    decoder.detect_language = detect_language
+    decoder.encode = encode
+    return decoder
+
+
 def decode_transcript(loaded_model: WhisperModel, audio: np.ndarray) -> str:
+    language = effective_language()
+    if language is None and loaded_model.model.is_multilingual:
+        loaded_model = with_shared_first_window(loaded_model)
     segments, _info = loaded_model.transcribe(
         audio,
-        language=effective_language(),
+        language=language,
         task="transcribe",
         beam_size=1,
         best_of=1,
@@ -2095,8 +2185,8 @@ def decode_transcript(loaded_model: WhisperModel, audio: np.ndarray) -> str:
 # ---------------------------------------------------------------------
 
 def start_recording(source: str = "unknown") -> bool:
-    global recording, audio_chunks, waiting_for_target_click
-    global paste_after_transcription
+    global recording, audio_chunks, waiting_for_target_click, no_speech
+    global paste_after_transcription, pending_clipboard_sequence, pending_clipboard_retry
     global recording_session_counter, current_recording_session_id
     global recording_started_monotonic, recording_callback_chunks
     global recording_callback_frames, recording_first_audio_monotonic
@@ -2120,8 +2210,11 @@ def start_recording(source: str = "unknown") -> bool:
         recording_status_events = []
         audio_chunks = []
         operation_error = ""
+        no_speech = False
         waiting_for_target_click = False
-        paste_after_transcription = False
+        paste_after_transcription = None
+        pending_clipboard_sequence = None
+        pending_clipboard_retry = False
         recording = True
         session_id = current_recording_session_id
 
@@ -2184,17 +2277,23 @@ def stop_recording(reason: str = "unknown") -> None:
         except RuntimeError as exc:
             # Keep the recording if Windows cannot allocate another worker.
             log_exception("Processing on the current thread after worker startup failed", exc)
-            process_recording(chunks, session_id)
+            process_recording(chunks, session_id, allow_paste=False)
     log(summary)
 
 
-def process_recording(chunks: List[np.ndarray], session_id: int) -> None:
-    global transcribing, latest_transcript, waiting_for_target_click
+def process_recording(chunks: List[np.ndarray], session_id: int, *, allow_paste: bool = True) -> None:
+    global transcribing, latest_transcript, waiting_for_target_click, no_speech
     global paste_after_transcription, operation_error, history_write_error, pending_clipboard_sequence
+    global pending_clipboard_retry
+    initial = None
     with state_lock:
         if current_recording_session_id != session_id:
             chunks.clear()
             return
+        if chunks and allow_paste and not paste_after_transcription:
+            initial = paste_after_transcription = PasteTarget(session_id)
+    if initial and config.AUTO_PASTE_WHEN_EDITABLE:
+        start_target_lookup(initial)
     try:
         if chunks:
             audio = np.concatenate(chunks, axis=0)
@@ -2213,21 +2312,24 @@ def process_recording(chunks: List[np.ndarray], session_id: int) -> None:
                 return
             transcribing = False
             waiting_for_target_click = False
-            paste_after_transcription = False
+            paste_after_transcription = None
             operation_error = f"Transcription failed: {exc}"
         set_bubble(config.ERROR_LABEL, config.ERROR_BG)
         return
     finally:
         chunks.clear()
 
+    # A newer copy from History must win, even if it happens as soon as the result appears.
+    before = clipboard_sequence() if text else None
     # Serialize publication and append with Clear, without holding the audio lock during I/O.
     with history_lock:
         with state_lock:
             if current_recording_session_id != session_id:
                 return
             transcribing = False
-            should_auto_paste = paste_after_transcription or config.AUTO_PASTE_WHEN_EDITABLE
-            paste_after_transcription = False
+            no_speech = not text
+            if not text or not allow_paste:
+                paste_after_transcription = None
             waiting_for_target_click = False
             if text:
                 latest_transcript = text
@@ -2240,32 +2342,36 @@ def process_recording(chunks: List[np.ndarray], session_id: int) -> None:
 
     if not text:
         set_bubble(config.EMPTY_LABEL, config.EMPTY_BG)
-        time.sleep(config.EMPTY_STATE_SECONDS)
-        reset_bubble_if_current(session_id)
+        if visual_shell_enabled(backend_owner):
+            time.sleep(config.EMPTY_STATE_SECONDS)
+            reset_bubble_if_current(session_id)
         return
 
+    notify_state_changed()
     with state_lock:
         if shutting_down or current_recording_session_id != session_id:
             return
     try:
-        sequence = copy_transcript_for_paste(text)
+        sequence = copy_transcript_for_paste(text) if before == clipboard_sequence() else 0
     except Exception:
         sequence = None
     with state_lock:
         if shutting_down or current_recording_session_id != session_id:
             return
-        pending_clipboard_sequence = sequence
+        pending_clipboard_retry = sequence is None
+        pending_clipboard_sequence = before if pending_clipboard_retry else sequence
         waiting_for_target_click = sequence != 0
+        if not sequence:
+            paste_after_transcription = None
+        selected = paste_after_transcription
         if sequence is None:
             operation_error = CLIPBOARD_ERROR
     if sequence == 0:
         reset_bubble_if_current(session_id)
         return
     set_bubble(config.PASTE_READY_LABEL, config.PASTE_READY_BG)
-    if should_auto_paste and sequence:
-        target = focused_editable_target()
-        if target is not None:
-            paste_after_target_click(expected_session_id=session_id, target=target)
+    if selected and selected.identity is not None:
+        paste_after_target_click(request=selected)
 
 
 def reset_bubble_if_current(session_id: int) -> None:
@@ -3585,10 +3691,9 @@ def add_custom_model_dialog() -> None:
         return
 
     candidate = [{"name": name, "source": source}]
-    normalized = settings.normalize_custom_models(
-        list(SETTINGS.get("custom_models", [])) + candidate
-    )
-    if len(normalized) == len(SETTINGS.get("custom_models", [])):
+    current_custom = SETTINGS.get("custom_models", [])
+    normalized = settings.normalize_custom_models(current_custom + candidate, registered=current_custom)
+    if len(normalized) == len(current_custom):
         messagebox.showerror(
             "Custom model",
             "Use a unique name and a valid Hugging Face repo ID or faster-whisper model folder.",
@@ -4466,6 +4571,24 @@ def focused_editable_target(click_point: Optional[tuple[int, int]] = None):
     return None
 
 
+def start_target_lookup(request: PasteTarget) -> None:
+    # UI Automation may block. Let inference and the mouse hook continue independently.
+    def lookup() -> None:
+        identity = focused_editable_target(request.click_point)
+        with state_lock:
+            if shutting_down or request is not paste_after_transcription:
+                return
+            request.identity = identity
+            ready = waiting_for_target_click
+        if ready and identity is not None:
+            paste_after_target_click(request=request)
+
+    try:
+        threading.Thread(target=lookup, daemon=True).start()
+    except RuntimeError as exc:
+        log_exception("Could not inspect paste target", exc)
+
+
 # ---------------------------------------------------------------------
 # Paste flow
 # ---------------------------------------------------------------------
@@ -4480,7 +4603,11 @@ def delivery_is_current(session_id: int, revision: int) -> bool:
 
 
 def clipboard_sequence() -> int:
-    return ctypes.windll.user32.GetClipboardSequenceNumber()
+    try:
+        return ctypes.windll.user32.GetClipboardSequenceNumber()
+    except (AttributeError, OSError):
+        # Missing clipboard metadata must not interrupt publication or history.
+        return 0
 
 
 def copy_transcript_for_paste(text: str) -> int:
@@ -4493,8 +4620,9 @@ def copy_transcript_for_paste(text: str) -> int:
 def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
                                click_point: Optional[tuple[int, int]] = None,
                                target=None, sequence: Optional[int] = None,
-                               revision: Optional[int] = None) -> bool:
-    global pending_clipboard_sequence
+                               revision: Optional[int] = None, retry_copy: bool = False,
+                               ready_at: float = 0.0) -> bool:
+    global pending_clipboard_sequence, pending_clipboard_retry, operation_error
     if not text:
         return False
 
@@ -4504,24 +4632,30 @@ def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
         if revision is None:
             revision = history_revision
         auto_paste = click_point is None and target is not None and sequence is not None
+        retry_copy = retry_copy or sequence is None
         before = clipboard_sequence() if sequence is None else sequence
         if target is None:
             target = focused_editable_target(click_point)
         if target is None:
             return False
-        time.sleep(AUTO_PASTE_DELAY_SECONDS if auto_paste else config.PASTE_DELAY_SECONDS)
-        if sequence is None and target != focused_editable_target(click_point):
+        delay = AUTO_PASTE_DELAY_SECONDS if auto_paste else config.PASTE_DELAY_SECONDS
+        if ready_at:
+            delay = ready_at - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        if retry_copy and target != focused_editable_target(click_point):
             return False
         with state_lock:
             if not delivery_is_current(session_id, revision):
                 return False
-        if sequence is None:
+        if retry_copy:
             sequence = copy_transcript_for_paste(text) if before == clipboard_sequence() else 0
             if click_point is not None:
                 with state_lock:
                     if not delivery_is_current(session_id, revision):
                         return False
                     pending_clipboard_sequence = sequence
+                    pending_clipboard_retry = False
         if not sequence or target != focused_editable_target(click_point):
             return False
         if clipboard_sequence() != sequence:
@@ -4529,7 +4663,7 @@ def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
         with state_lock:
             if not delivery_is_current(session_id, revision):
                 return False
-        pyautogui.hotkey("ctrl", "v")
+        pyautogui.hotkey("ctrl", "v", _pause=False)
     except Exception as exc:
         log_exception("Paste failed", exc)
         return False
@@ -4539,9 +4673,11 @@ def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
         log("Paste shortcut sent.")
         with state_lock:
             still_current = delivery_is_current(session_id, revision)
+            if still_current and click_point is not None and operation_error in (PASTE_ERROR, CLIPBOARD_ERROR):
+                operation_error = ""
         if still_current:
             set_bubble(config.PASTED_LABEL, config.PASTED_BG)
-            if root is not None:
+            if root is not None and visual_shell_enabled(backend_owner):
                 root.after(int(config.PASTED_STATE_SECONDS * 1000), lambda: reset_bubble_if_current(session_id))
     except Exception as exc:
         log_exception("Paste feedback failed", exc)
@@ -4549,10 +4685,17 @@ def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
 
 
 def paste_after_target_click(*, click_point: Optional[tuple[int, int]] = None,
-                            expected_session_id: Optional[int] = None, target=None) -> None:
-    global waiting_for_target_click, operation_error
+                            expected_session_id: Optional[int] = None,
+                            request: Optional[PasteTarget] = None) -> None:
+    global waiting_for_target_click, operation_error, paste_after_transcription
 
+    target = None
     with state_lock:
+        if request is not None:
+            if request is not paste_after_transcription:
+                return
+            expected_session_id = request.session_id
+            click_point, target = request.click_point, request.identity
         if expected_session_id is not None and current_recording_session_id != expected_session_id:
             return
         if shutting_down or not waiting_for_target_click or not latest_transcript:
@@ -4561,13 +4704,16 @@ def paste_after_target_click(*, click_point: Optional[tuple[int, int]] = None,
         session_id = current_recording_session_id
         revision = history_revision
         sequence = pending_clipboard_sequence
+        retry_copy = pending_clipboard_retry
         waiting_for_target_click = False
+        paste_after_transcription = None
     unchanged = sequence is None or sequence == clipboard_sequence()
-    if unchanged and click_point is not None:
+    if unchanged and click_point is not None and target is None:
         target = focused_editable_target(click_point)
     attempted = unchanged and (click_point is None or target is not None)
     delivered = attempted and paste_text_to_active_target(
         text, session_id=session_id, click_point=click_point, target=target, sequence=sequence, revision=revision,
+        retry_copy=retry_copy, ready_at=request.ready_at if request else 0.0,
     )
     with state_lock:
         if not delivery_is_current(session_id, revision) or recording or transcribing:
@@ -4634,6 +4780,7 @@ def click_is_inside_bubble(x: int, y: int) -> bool:
 
 
 def on_global_mouse_click(x, y, button, pressed) -> None:
+    global paste_after_transcription
     if shutting_down:
         return
 
@@ -4647,12 +4794,26 @@ def on_global_mouse_click(x, y, button, pressed) -> None:
         return
 
     with state_lock:
-        if not waiting_for_target_click:
+        if not (waiting_for_target_click or transcribing or paste_after_transcription):
             return
         session_id = current_recording_session_id
     if click_is_inside_bubble(x, y):
         return
 
+    with state_lock:
+        if session_id != current_recording_session_id:
+            return
+        if waiting_for_target_click:
+            paste_after_transcription = None
+            request = None
+        elif transcribing or paste_after_transcription:
+            ready_at = time.monotonic() + config.PASTE_DELAY_SECONDS
+            request = paste_after_transcription = PasteTarget(session_id, (x, y), ready_at)
+        else:
+            return
+    if request:
+        start_target_lookup(request)
+        return
     threading.Thread(
         target=paste_after_target_click,
         kwargs={"click_point": (x, y), "expected_session_id": session_id},
@@ -5108,31 +5269,58 @@ def initialize_resources(initial_recording: bool = False) -> None:
         loading = True
         operation_error = ""
     try:
-        if model is None:
+        if shutting_down:
+            return
+        sd = None
+        if model is None and audio_stream is None and settings.model_is_available_locally(
+            SETTINGS["model"], custom_models=SETTINGS.get("custom_models")
+        ):
+            # Overlap PortAudio initialization only. Opening the device waits for model warmup.
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                try:
+                    pending = pool.submit(load_model)
+                except RuntimeError:
+                    model = load_model()
+                else:
+                    try:
+                        import sounddevice as sd
+                    finally:
+                        # Keep a working model if only the audio driver needs retrying.
+                        model = pending.result()
+        elif model is None:
             model = load_model()
-        if not microphone_active():
+        if not shutting_down and not microphone_active():
             if audio_stream is not None:
                 stale, audio_stream = audio_stream, None
                 try:
                     stale.close()
                 except Exception as exc:
                     log_exception("Inactive microphone cleanup failed", exc)
-            import sounddevice as sd
+            if sd is None:
+                import sounddevice as sd
+            if shutting_down:
+                return
 
             stream = sd.InputStream(
                 samplerate=config.SAMPLE_RATE, channels=config.CHANNELS,
                 dtype="float32", callback=audio_callback,
             )
             try:
+                if shutting_down:
+                    return
                 stream.start()
-            except Exception:
-                stream.close()
-                raise
-            if shutting_down:
-                stream.stop()
-                stream.close()
-                return
-            audio_stream = stream
+                if shutting_down:
+                    stream.stop()
+                    return
+                audio_stream = stream
+            finally:
+                if audio_stream is not stream:
+                    try:
+                        stream.close()
+                    except Exception as exc:
+                        log_exception("Microphone cleanup failed", exc)
     except Exception as exc:
         log_exception("Resource initialization failed", exc)
         with state_lock:
@@ -5142,7 +5330,7 @@ def initialize_resources(initial_recording: bool = False) -> None:
         with state_lock:
             loading = False
         notify_state_changed()
-        if initial_recording and model is not None and microphone_active() and not shutting_down and root is not None:
+        if initial_recording and not shutting_down and model is not None and microphone_active() and root is not None:
             root.after(0, lambda: start_recording(source='startup'))
 
 
@@ -5229,6 +5417,37 @@ def main(initial_action: str = "run-app") -> None:
         release_single_instance_lock()
 
 
+def transcribe_wav(source: Path) -> Path:
+    """Use the selected local model without opening a microphone, bridge, clipboard or history."""
+    global model
+    import wave
+
+    if source.suffix.lower() != ".wav" or not source.is_file():
+        raise ValueError("Expected a local WAV recording.")
+    destination = source.with_suffix(".txt")
+    if destination.exists():
+        raise FileExistsError("The destination text file already exists.")
+    with wave.open(str(source), "rb") as stream:
+        if (stream.getnchannels(), stream.getsampwidth(), stream.getframerate()) != (1, 2, config.SAMPLE_RATE):
+            raise ValueError("Expected a 16 kHz mono 16-bit PCM WAV recording.")
+        frames = stream.getnframes()
+        data = stream.readframes(frames)
+        if len(data) != frames * 2:
+            raise ValueError("Incomplete WAV recording.")
+    audio = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768
+    del data
+    model = load_model()
+    text = transcribe_audio(audio)
+    if not text:
+        raise ValueError("No speech detected.")
+    if config.ENABLE_TEXT_CLEANUP:
+        text = clean_transcript_text(text, language=effective_language(),
+                                     spoken_punctuation=config.INTERPRET_SPOKEN_PUNCTUATION)
+    with destination.open("x", encoding="utf-8") as output:
+        output.write(text + "\n")
+    return destination
+
+
 if __name__ == "__main__":
     initialize_logging()
 
@@ -5240,7 +5459,13 @@ if __name__ == "__main__":
 
     log(f"CLI action resolved: {cli_action}")
 
-    if cli_action == "toggle-record":
+    if cli_action == "transcribe-wav":
+        try:
+            transcribe_wav(Path(sys.argv[2]))
+        except Exception as exc:
+            log(f"File transcription failed ({type(exc).__name__}): {exc}")
+            raise SystemExit(1) from exc
+    elif cli_action == "toggle-record":
         if not send_control_command("toggle-record"):
             start_app_detached("start-recording")
     elif cli_action == "show-history":

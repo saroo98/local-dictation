@@ -5,20 +5,20 @@
 
 # Local Dictation: Offline Speech-to-Text for Windows
 
-Local Dictation is a Windows desktop app for voice typing with local Whisper
-speech recognition. Record from a floating bubble or a keyboard shortcut, then
-copy the transcript or paste it into a writable field in another app.
-Transcription runs on your computer using faster-whisper, without a cloud
-speech service or an app account.
+Local Dictation is a Windows desktop app for offline voice typing. Record from
+a floating bubble or a keyboard shortcut, then copy the transcript or paste it
+into a writable field in another app. Moonshine and Whisper run on your
+computer without a cloud speech service or an app account.
 
-**Current source is 0.2.0.** See the [Windows performance and reliability report](docs/windows-performance.md)
-for launch timings, accuracy checks, packaging changes and test limits.
-Build from source below for these changes.
+**Current source is 0.3.0.** Both installer variants built from this source
+include **Starter English**, a 32 MB quantized Moonshine Tiny model for
+offline CPU dictation. See the [model comparison and Windows measurements](docs/windows-performance-030.md)
+and the [previous performance audit](docs/windows-performance.md).
 
 **Published release 0.1.2** · [Download the Windows x64 installer](https://github.com/saroo98/local-dictation/releases/download/v0.1.2/Local.Dictation_0.1.2_x64-setup.exe)
 or open the [release notes and SHA-256 checksum](https://github.com/saroo98/local-dictation/releases/tag/v0.1.2).
 The installer includes CPU support and NVIDIA CUDA libraries, making the
-download approximately 1.43 GB. Speech models are downloaded separately.
+download approximately 1.43 GB. That older release requires a separate model download.
 
 ## Features
 
@@ -27,8 +27,8 @@ download approximately 1.43 GB. Speech models are downloaded separately.
 - **Global keyboard shortcut:** Ctrl+Alt+D by default, configurable in Settings.
 - **Clipboard and paste:** completed text stays available in history when
   delivery to another app fails.
-- **Local AI models:** choose a built-in Whisper model or add a compatible
-  faster-whisper/CTranslate2 model. Downloads require an explicit action.
+- **Local AI models** include Starter English, downloadable Whisper models
+  and compatible faster-whisper/CTranslate2 folders.
 - **CPU and NVIDIA CUDA** support includes a lower-memory CUDA retry during
   automatic startup. Auto can retry a recording on CPU if the GPU runs out
   of memory during recognition. Explicit device selection stays in effect.
@@ -44,11 +44,13 @@ enough memory and disk space for your selected model. CUDA mode also needs a
 compatible NVIDIA GPU and driver. CPU mode does not require an NVIDIA GPU.
 
 1. Download and run the Windows installer, then open **Local Dictation**.
-2. Open **Models**. Download a model explicitly, or add an existing compatible
-   local model. Models are not included in the installer.
-3. In **Settings**, select the downloaded model, your language and device mode,
-   then save. **Auto** permits CPU fallback; **CUDA** reports a failure if GPU
-   loading fails.
+2. On a new English profile in 0.3.0, the app uses **Starter English** if
+   Balanced is unavailable locally. Upgrades preserve saved choices.
+   Starter requires **English (US)** and **Auto** or **CPU**.
+3. For higher accuracy, other languages or language detection, open **Models**
+   and download a multilingual model or add a compatible local folder.
+   Select the model, language and device in **Settings**, then save.
+   **Auto** permits CPU fallback. **CUDA** reports a failure if GPU loading fails.
 4. Wait for recording resources to become ready. If a model or microphone fails,
    use **Retry resources** on Recording or Help/About after resolving the issue.
 5. Focus the text field where you want to dictate. Click the bubble or press
@@ -62,6 +64,17 @@ Recording page, **Hide to tray** hides every app window. Reopen the app from
 Start or the tray, then use **Show bubble** to bring back the microphone.
 Closing the main window hides just that window. Use **Quit** in the tray to
 exit the app and its owned backend. A shortcut during transcription is ignored.
+
+### Transcribe a WAV file
+
+The 0.3.0 backend can write text beside a 16 kHz mono 16-bit PCM WAV file.
+It uses your selected local model, leaves existing text files alone and
+doesn't open the microphone, paste text or add an entry to history.
+
+```powershell
+& "$env:LOCALAPPDATA\Local Dictation\local-dictation-backend.exe" --transcribe-wav ".\speech.wav" | Out-Null
+if ($LASTEXITCODE) { throw "Transcription failed. Check the file format, model and output path." }
+```
 
 ## Privacy and offline use
 
@@ -93,6 +106,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements-build.txt
 cd desktop
 npm ci
+npm run build:backend -- -CpuOnly
 npm run tauri dev
 ```
 
@@ -115,8 +129,12 @@ npm run tauri:build
 The installer is created under
 `desktop/src-tauri/target/release/bundle/nsis`. Building does not install the app
 or publish a release. Keep the backend executable and its `_internal/` directory
-together. Python libraries and optional `cuda/` files are installed once.
-Speech models and development environments are excluded from both variants.
+together with `starter-english/`. Python libraries and optional `cuda/` files
+are installed once. The initial build fetches the pinned [English model](https://huggingface.co/onnx-community/moonshine-tiny-ONNX/tree/a6da1241cd305dcd64eab1edbd615f2bb9aabb95)
+and license texts, then verifies each file by length and SHA-256. Subsequent
+builds reuse verified files. Check the cache offline with
+`.\.venv\Scripts\python.exe scripts\prepare-starter.py`. Other speech models,
+user profiles and development environments are excluded.
 
 The build wrapper remaps compiler source paths, checks the executables and
 Python runtime files for personal build paths and keeps packaging temporary

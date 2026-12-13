@@ -18,6 +18,7 @@ export function HistoryPage() {
   const actionPending = useRef(false)
   const canRead = backendReady && state !== null && state.connected !== false
   const { entries, loaded, error, refresh, forgetEntries } = useHistory(bridge, canRead, state?.history_revision)
+  const canExport = !pending && entries.length > 0
 
   const filtered = useMemo(() => {
     const normalized = query.trim().toLowerCase()
@@ -57,26 +58,26 @@ export function HistoryPage() {
         <div className="min-w-72 flex-1">
           <HistorySearch value={query} onChange={setQuery} />
         </div>
-        <Button type="button" variant="outline" disabled={!canRead || pending} onClick={() => void exportHistory('txt')}>
+        <Button type="button" variant="outline" disabled={!canExport} onClick={() => void exportHistory('txt')}>
           Export TXT
         </Button>
-        <Button type="button" variant="outline" disabled={!canRead || pending} onClick={() => void exportHistory('md')}>
+        <Button type="button" variant="outline" disabled={!canExport} onClick={() => void exportHistory('md')}>
           Export MD
         </Button>
         <Button type="button" variant="ghost" disabled={!canRead || pending || (entries.length === 0 && !state?.history_error)} onClick={() => void clearHistory()}>
           Clear
         </Button>
       </div>
-      {state?.history_error ? <p role="alert" className="mb-4 text-sm text-destructive">
+      {canRead && state.history_error ? <p role="alert" className="mb-4 text-sm text-destructive">
         {state.history_error} Clear to recover an empty history. The unreadable file will be backed up first.
-      </p> : null}
-      {error || !canRead ? (
+      </p> : error || !canRead ? (
         <div role="alert" className="mb-4 flex items-center gap-3 text-sm">
           <p className="text-destructive">{error ?? state?.connection_error ?? 'Waiting for the backend...'}</p>
           <Button variant="outline" disabled={!canRead} onClick={refresh}>Retry history</Button>
         </div>
-      ) : null}
-      {filtered.length ? <HistoryList entries={filtered} /> : loaded && !error && canRead ? <EmptyHistory /> : !error ? <p className="text-sm text-muted-foreground">Loading history...</p> : null}
+      ) : !loaded ? (
+        <p className="text-sm text-muted-foreground">Loading history...</p>
+      ) : filtered.length ? <HistoryList entries={filtered} /> : <EmptyHistory />}
     </div>
   )
 }

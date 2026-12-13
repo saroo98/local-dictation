@@ -37,18 +37,15 @@ try {
     $env:TEMP = $BuildTemp
     $env:TMP = $BuildTemp
 
-    if (-not $SkipBackend) {
-        & (Join-Path $PSScriptRoot "build-backend-sidecar.ps1") -CpuOnly:$CpuOnly
-        if ($LASTEXITCODE -ne 0) { throw "Backend build failed." }
-    } else {
-        $CudaFiles = @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot "build\cuda") -File -Filter '*.dll')
-        if (($CpuOnly -and $CudaFiles.Count) -or (-not $CpuOnly -and -not $CudaFiles.Count)) {
-            throw "Staged CUDA libraries do not match the requested build. Rebuild without -SkipBackend."
-        }
-    }
+    & (Join-Path $PSScriptRoot "build-backend-sidecar.ps1") -CpuOnly:$CpuOnly -SkipBackend:$SkipBackend
+    if (-not $SkipBackend -and $LASTEXITCODE -ne 0) { throw "Backend build failed." }
     $BinaryDir = Join-Path $DesktopRoot "src-tauri\binaries"
     $RuntimeFiles = @(Get-ChildItem -LiteralPath (Join-Path $BinaryDir "_internal") -File -Recurse -Force)
-    foreach ($RequiredFile in @("base_library.zip", "python3[0-9]*.dll", "ctranslate2.dll", "libportaudio64bit.dll")) {
+    if ($RuntimeFiles.Name -match '^(cudnn|cublas|nvblas|nvrtc|cudart).*\.dll$') {
+        throw "Unexpected CUDA libraries in the Python runtime. Check the pinned backend wheels."
+    }
+    foreach ($RequiredFile in @("base_library.zip", "python3[0-9]*.dll", "ctranslate2.dll", "libportaudio64bit.dll",
+            "silero_vad_v6.onnx", "tokenizers.pyd", "onnxruntime.dll", "onnxruntime_providers_shared.dll")) {
         if (-not ($RuntimeFiles.Name -like $RequiredFile)) {
             throw "Backend runtime missing $RequiredFile. Rebuild the sidecar before packaging."
         }

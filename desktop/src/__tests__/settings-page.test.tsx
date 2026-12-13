@@ -37,6 +37,21 @@ describe('settings page', () => {
     expect((await screen.findAllByRole('option'))[0]).toHaveTextContent('High Accuracy')
     expect(getModels).toHaveBeenCalledTimes(2)
   })
+
+  it('explains how to load the installed model when it is already selected', async () => {
+    const bridge = createMockBridge()
+    const initial = { ...await bridge.getState(), recording_ready: false }
+    vi.spyOn(bridge, 'onState').mockImplementation((listener) => {
+      listener(initial)
+      return () => {}
+    })
+    render(<BridgeContext.Provider value={bridge}><ThemeProvider><SettingsPage /></ThemeProvider></BridgeContext.Provider>)
+    expect(await screen.findByText(/Retry resources on Models/)).toBeInTheDocument()
+    const user = userEvent.setup()
+    await user.click(screen.getByLabelText('Model'))
+    await user.click(await screen.findByText('Fast'))
+    expect(screen.queryByText(/Retry resources on Models/)).not.toBeInTheDocument()
+  })
 })
 
 async function chooseLatestSelectOption(

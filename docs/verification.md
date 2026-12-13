@@ -1,5 +1,6 @@
 # Implementation verification
 
+For 0.3.0 see the [Windows verification and English model comparison](windows-performance-030.md).
 For 0.2.0 see the [Windows performance and reliability report](windows-performance.md).
 The following records describe earlier versions.
 

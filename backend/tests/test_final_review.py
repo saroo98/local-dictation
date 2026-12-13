@@ -16,7 +16,12 @@ class DeliveryTests(unittest.TestCase):
     def test_new_recording_during_history_write_prevents_old_clipboard_delivery(self):
         def persist(_text):
             app.current_recording_session_id = 8
-        with patch.object(app, 'current_recording_session_id', 7), patch.object(app, 'transcribing', True), patch.object(app, 'waiting_for_target_click', False), patch.object(app, 'paste_after_transcription', False), patch.object(app, 'latest_transcript', None), patch.object(app, 'transcribe_audio', return_value='Old result'), patch.object(app, 'add_transcript_to_history', side_effect=persist), patch.object(app.pyperclip, 'copy') as copy, patch.object(app, 'set_bubble'), patch.object(app, 'focused_editable_target', return_value=None):
+        with (patch.object(app, 'current_recording_session_id', 7), patch.object(app, 'transcribing', True),
+              patch.object(app, 'waiting_for_target_click', False), patch.object(app, 'paste_after_transcription', None),
+              patch.object(app, 'latest_transcript', None), patch.object(app, 'transcribe_audio', return_value='Old result'),
+              patch.object(app, 'add_transcript_to_history', side_effect=persist), patch.object(app.pyperclip, 'copy') as copy,
+              patch.object(app, 'set_bubble'), patch.object(app, 'start_target_lookup'),
+              patch.object(app, 'clipboard_sequence', return_value=10)):
             app.process_recording([app.np.zeros(100, dtype='float32')], 7)
             copy.assert_not_called()
 

@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, Clipboard, Ellipsis, Square } from 'lucide-react'
+import { AlertTriangle, Check, Clipboard, Ellipsis, MicOff, Square } from 'lucide-react'
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 
 import { useBridge } from '@/bridge/bridgeContext'
@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import type { AppState } from '@/bridge/types'
 import { cn } from '@/lib/cn'
 import {
+  observeWindowVisibility,
   showMainWindow,
   showQuickPopoverWindow,
   startBubbleDrag,
@@ -38,22 +39,25 @@ export function FloatingBubbleSurface() {
   const actionPending = useRef(false)
   const pointerStart = useRef<{ x: number; y: number } | null>(null)
   const dragStarted = useRef(false)
-  const runtimeState = useRef(state)
+  const setPositionReady = useRef<((ready: boolean) => void) | null>(null)
+  const canSavePosition = !!state && state.connected !== false && !state.loading && !state.settings_error
   const status = state?.connected === false ? 'error' : state?.loading ? 'transcribing' : state?.status ?? 'idle'
+  const noSpeech = state?.no_speech && status === 'idle'
   const recordingDisabled = pending || !state || Boolean(state.loading || state.transcribing) || state.recording_ready === false || state.connected === false
-
-  useEffect(() => { runtimeState.current = state }, [state])
 
   useEffect(() => {
     let cancelled = false
+    let ready = false
+    let visible = false
     let unlisten: (() => void) | undefined
     let latestPosition: TauriWindowPosition | null = null
     let writing = false
     let saveTimer: number | undefined
     let retryDelay = 1000
 
-    function schedule(delay: number) {
+    function schedule(delay = 350) {
       if (saveTimer !== undefined) window.clearTimeout(saveTimer)
+      if (!ready || !visible || !latestPosition || writing) return
       saveTimer = window.setTimeout(() => { saveTimer = undefined; void savePosition() }, delay)
     }
 
@@ -64,11 +68,6 @@ export function FloatingBubbleSurface() {
 
     async function savePosition() {
       if (cancelled || writing || !latestPosition) return
-      const current = runtimeState.current
-      if (!current || current.connected === false || current.loading || current.settings_error) {
-        retry()
-        return
-      }
       const position = latestPosition
       writing = true
       try {
@@ -80,16 +79,19 @@ export function FloatingBubbleSurface() {
         writing = false
         if (!cancelled && latestPosition) {
           if (latestPosition === position) retry()
-          else schedule(350)
+          else schedule()
         }
       }
     }
 
+    // Keep the latest move while blocked. A readiness or visibility change resumes it.
+    setPositionReady.current = (next) => { ready = next; schedule() }
+    const stopVisibility = observeWindowVisibility((next) => { visible = next; schedule() })
     void watchCurrentWindowMoved((position: TauriWindowPosition) => {
       if (cancelled) return
       latestPosition = position
       retryDelay = 1000
-      schedule(350)
+      schedule()
     }).then((nextUnlisten) => {
       if (cancelled) {
         nextUnlisten()
@@ -100,10 +102,14 @@ export function FloatingBubbleSurface() {
 
     return () => {
       cancelled = true
+      setPositionReady.current = null
+      stopVisibility()
       if (saveTimer !== undefined) window.clearTimeout(saveTimer)
       unlisten?.()
     }
   }, [bridge])
+
+  useEffect(() => { setPositionReady.current?.(canSavePosition) }, [bridge, canSavePosition])
 
   async function changeRecording() {
     if (actionPending.current) return
@@ -181,7 +187,7 @@ export function FloatingBubbleSurface() {
         aria-pressed={Boolean(state?.recording)}
         aria-disabled={recordingDisabled}
         aria-busy={pending || Boolean(state?.loading || state?.transcribing)}
-        title={state?.connection_error || state?.error || (state?.loading ? 'Loading recording resources' : state?.transcribing ? 'Transcribing' : state?.recording ? 'Stop recording' : 'Start recording. Right-click for history.')}
+        title={state?.connection_error || state?.error || (state?.loading ? 'Loading recording resources' : state?.transcribing ? 'Transcribing' : state?.recording ? 'Stop recording' : noSpeech ? 'No speech detected. Click to try again.' : 'Start recording. Right-click for history.')}
         onPointerDown={beginDrag}
         onPointerMove={(event) => void maybeDrag(event)}
         onPointerUp={endDrag}
@@ -193,7 +199,7 @@ export function FloatingBubbleSurface() {
           iconClasses[status],
         )}
       >
-        <StateIcon status={status} />
+        {noSpeech ? <MicOff className="h-5 w-5" /> : <StateIcon status={status} />}
       </button>
     </main>
   )

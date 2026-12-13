@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -13,6 +14,9 @@ settings_lock = threading.RLock()
 
 # Friendly choices shown in the Settings panel dropdowns.
 LANGUAGE_CHOICES = ["English (US)", "Auto Detect", "Kurdish", "Persian", "Arabic"]
+STARTER_MODEL = "Starter English"
+STARTER_MODEL_ID = "onnx-community/moonshine-tiny-ONNX"
+STARTER_FILES = ("config.json", "tokenizer.json", "encoder.onnx", "decoder.onnx")
 DEFAULT_MODEL_CHOICES = ["Fast", "Balanced", "High Accuracy"]
 OPTIONAL_MODEL_CHOICES = ["Ultra Fast English", "Compact Multilingual", "Medium Quality"]
 MODEL_CHOICES = DEFAULT_MODEL_CHOICES + OPTIONAL_MODEL_CHOICES
@@ -129,18 +133,20 @@ LIGHT_PALETTE: Dict[str, str] = {
 }
 
 
-def merge_settings(defaults: Dict[str, Any], loaded: Any) -> Dict[str, Any]:
+def merge_settings(defaults: Dict[str, Any], loaded: Any, *, persisted: bool = False) -> Dict[str, Any]:
     merged = dict(defaults)
     if isinstance(loaded, dict):
         for key in defaults:
             if key in loaded:
                 merged[key] = loaded[key]
-    return validate_settings(merged)
+    # An existing registration survives a disconnected drive. New or edited sources must validate.
+    registered = (merged if persisted else defaults).get("custom_models", [])
+    return validate_settings(merged, registered=registered)
 
 
-def validate_settings(values: Dict[str, Any]) -> Dict[str, Any]:
+def validate_settings(values: Dict[str, Any], *, registered: Sequence[Dict[str, str]] = ()) -> Dict[str, Any]:
     result = dict(values)
-    result["custom_models"] = normalize_custom_models(result.get("custom_models"))
+    result["custom_models"] = normalize_custom_models(result.get("custom_models"), registered=registered)
 
     if result.get("language") not in LANGUAGE_CHOICES:
         result["language"] = DEFAULT_SETTINGS["language"]
@@ -148,7 +154,13 @@ def validate_settings(values: Dict[str, Any]) -> Dict[str, Any]:
         result["model_order"] = DEFAULT_SETTINGS["model_order"]
     if result.get("device_mode") not in DEVICE_MODE_CHOICES:
         result["device_mode"] = DEFAULT_SETTINGS["device_mode"]
-    if result.get("model") not in model_choices(result["custom_models"], order=result["model_order"]):
+    # Keep an explicitly selected starter even if a later installation is missing its files.
+    choice = result.get("model")
+    if (
+        choice != STARTER_MODEL
+        and choice not in MODEL_CHOICES
+        and not custom_model_source(choice, result["custom_models"])
+    ):
         result["model"] = DEFAULT_SETTINGS["model"]
     if result.get("theme") not in THEME_CHOICES:
         result["theme"] = DEFAULT_SETTINGS["theme"]
@@ -183,20 +195,62 @@ def is_hugging_face_repo_id(source: str) -> bool:
     return bool(MODEL_REPO_PATTERN.match((source or "").strip()))
 
 
-def is_valid_faster_whisper_model_dir(path: Path) -> bool:
-    def populated(file: Path) -> bool:
-        return file.is_file() and file.stat().st_size > 0
+def _populated(file: Path) -> bool:
+    return file.is_file() and file.stat().st_size > 0
 
+
+def is_valid_faster_whisper_model_dir(path: Path) -> bool:
     try:
         required = ["config.json", "model.bin", "tokenizer.json"]
-        if not all(populated(path / filename) for filename in required):
+        if not all(_populated(path / filename) for filename in required):
             return False
-        return any(populated(path / name) for name in ("vocabulary.json", "vocabulary.txt"))
+        return any(_populated(path / name) for name in ("vocabulary.json", "vocabulary.txt"))
     except OSError:
         return False
 
 
-def normalize_custom_models(value: Any) -> List[Dict[str, str]]:
+def starter_model_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "starter-english"
+    return Path(__file__).resolve().parents[1] / "build" / "starter-english"
+
+
+def _starter_metadata(path: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+    path = path or starter_model_dir()
+    try:
+        marker = json.loads((path / "starter.json").read_text(encoding="utf-8-sig"))
+        if not isinstance(marker, dict) or marker.get("id") != STARTER_MODEL_ID:
+            return None
+        revision = marker.get("revision")
+        if not isinstance(revision, str) or not revision.strip():
+            return None
+        for name in STARTER_FILES:
+            size = marker["files"][name]["size"]
+            file = path / name
+            if type(size) is not int or size <= 0 or not file.is_file() or file.stat().st_size != size:
+                return None
+        return marker
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def is_starter_model(choice: str, custom_models=None) -> bool:
+    # Before the starter shipped, this was a valid custom model name.
+    return choice == STARTER_MODEL and custom_model_source(choice, custom_models) is None
+
+
+def validate_model_language(values: Dict[str, Any]) -> None:
+    if not is_starter_model(values.get("model", ""), values.get("custom_models")):
+        return
+    if values.get("language", DEFAULT_SETTINGS["language"]) != "English (US)":
+        raise ValueError(
+            "Starter English only supports English (US). Choose a multilingual model for other languages or Auto Detect."
+        )
+    if values.get("device_mode", DEFAULT_SETTINGS["device_mode"]) not in ("auto", "cpu"):
+        raise ValueError("Starter English runs on CPU. Choose Auto or CPU, or select a different model.")
+
+
+def normalize_custom_models(value: Any, *, registered: Sequence[Dict[str, str]] = ()) -> List[Dict[str, str]]:
     if not isinstance(value, list):
         return []
 
@@ -206,14 +260,20 @@ def normalize_custom_models(value: Any) -> List[Dict[str, str]]:
     for item in value:
         if not isinstance(item, dict):
             continue
-        name = str(item.get("name", "")).strip()
-        source = str(item.get("source", "")).strip()
-        if not name or not source or name in seen_names:
+        if not isinstance(item.get("name"), str) or not isinstance(item.get("source"), str):
             continue
-        if not is_hugging_face_repo_id(source) and not is_valid_faster_whisper_model_dir(Path(source)):
+        name = item["name"].strip()
+        source = item["source"].strip()
+        if not name or not source or name in seen_names or "\0" in source:
             continue
+        candidate = {"name": name, "source": source}
+        if candidate not in registered:
+            if is_starter_model(name, registered) and _starter_metadata() is not None:
+                continue
+            if not is_hugging_face_repo_id(source) and not is_valid_faster_whisper_model_dir(Path(source)):
+                continue
         seen_names.add(name)
-        cleaned.append({"name": name, "source": source})
+        cleaned.append(candidate)
 
     return cleaned
 
@@ -238,6 +298,8 @@ def model_choices(
     order: Optional[str] = None,
 ) -> List[str]:
     choices = list(MODEL_CHOICES_BY_ORDER.get(order or "", MODEL_CHOICES))
+    if is_starter_model(STARTER_MODEL, custom_models) and _starter_metadata() is not None:
+        choices.insert(0 if order == "Speed" else len(choices), STARTER_MODEL)
     for item in custom_model_items(custom_models):
         choices.append(item["name"])
     return choices
@@ -296,14 +358,25 @@ def model_choice_from_dropdown_label(
 def load_settings(settings_path: Path = SETTINGS_FILE) -> Dict[str, Any]:
     with settings_lock:
         try:
-            loaded = persistence.read_json(settings_path, dict)
+            loaded = persistence.read_json(settings_path, dict) or {}
         except ValueError:
-            loaded = None
-    return merge_settings(DEFAULT_SETTINGS, loaded)
+            # A damaged profile is not a first launch. Keep its recovery behavior.
+            return merge_settings(DEFAULT_SETTINGS, None)
+    values = merge_settings(DEFAULT_SETTINGS, loaded, persisted=True)
+    if (
+        "model" not in loaded
+        and loaded.get("language", DEFAULT_SETTINGS["language"]) == "English (US)"
+        and loaded.get("device_mode", DEFAULT_SETTINGS["device_mode"]) in ("auto", "cpu")
+        and is_starter_model(STARTER_MODEL, values["custom_models"])
+        and _starter_metadata() is not None
+        and not model_is_available_locally(DEFAULT_SETTINGS["model"])
+    ):
+        values["model"] = STARTER_MODEL
+    return values
 
 
 def save_settings(values: Dict[str, Any], settings_path: Path = SETTINGS_FILE, *, recover: bool = False) -> None:
-    cleaned = validate_settings(merge_settings(DEFAULT_SETTINGS, values))
+    cleaned = merge_settings(DEFAULT_SETTINGS, values, persisted=True)
     with settings_lock:
         persistence.atomic_write_json(settings_path, cleaned, recover=recover)
 
@@ -329,6 +402,8 @@ def model_tier_to_name(
     custom_source = custom_model_source(model_choice, custom_models)
     if custom_source is not None:
         return custom_source
+    if model_choice == STARTER_MODEL:
+        return STARTER_MODEL_ID
     return MODEL_TIER_TO_NAME.get(model_choice, "large-v3-turbo")
 
 
@@ -339,6 +414,8 @@ def model_tier_to_repo(
     custom_source = custom_model_source(model_choice, custom_models)
     if custom_source and is_hugging_face_repo_id(custom_source):
         return custom_source
+    if model_choice == STARTER_MODEL:
+        return ""
     return MODEL_TIER_TO_REPO.get(model_choice, MODEL_TIER_TO_REPO["Balanced"])
 
 
@@ -402,14 +479,21 @@ def repo_has_model_files(repo_dir: Path, revision: str) -> bool:
 
 def local_model_path(choice: str, custom_models=None, cache_root: Optional[Path] = None) -> Path:
     source = custom_model_source(choice, custom_models)
+    if choice == STARTER_MODEL and not source:
+        path = starter_model_dir()
+        if _starter_metadata(path) is None:
+            raise ValueError("Starter English is missing or incomplete. Repair the installation or select another model.")
+        return path
     if source and not is_hugging_face_repo_id(source):
         path = Path(source)
-    else:
-        if not source and choice not in MODEL_CHOICES:
-            raise ValueError(f"Unknown model choice: {choice}")
-        repo = repo_cache_dir(model_tier_to_repo(choice, custom_models), cache_root)
-        revision = model_revision(repo)
-        path = repo_snapshot_dir(repo, revision) if revision else None
+        if not is_valid_faster_whisper_model_dir(path):
+            raise ValueError(f"Local model folder unavailable or incomplete: {choice}. Restore the model files and retry.")
+        return path
+    if not source and choice not in MODEL_CHOICES:
+        raise ValueError(f"Unknown model choice: {choice}")
+    repo = repo_cache_dir(model_tier_to_repo(choice, custom_models), cache_root)
+    revision = model_revision(repo)
+    path = repo_snapshot_dir(repo, revision) if revision else None
     if path is None or not is_valid_faster_whisper_model_dir(path):
         raise ValueError(f"Model is not completely installed locally: {choice}. Download it from Models.")
     return path
@@ -422,24 +506,30 @@ def model_tier_details(
 ) -> Dict[str, Any]:
     custom_source = custom_model_source(model_choice, custom_models)
 
-    if custom_source and not is_hugging_face_repo_id(custom_source):
-        model_path = Path(custom_source)
-        size_bytes = directory_size_bytes(model_path)
+    starter = model_choice == STARTER_MODEL and not custom_source
+    if starter or (custom_source and not is_hugging_face_repo_id(custom_source)):
+        model_path = starter_model_dir() if starter else Path(custom_source)
+        marker = _starter_metadata(model_path) if starter else None
+        available = marker is not None if starter else is_valid_faster_whisper_model_dir(model_path)
+        size_bytes = directory_size_bytes(model_path) if available else 0
         return {
             "tier": model_choice,
-            "model_name": custom_source,
+            "model_name": STARTER_MODEL_ID if starter else custom_source,
             "repo_id": "",
-            "description": "custom local faster-whisper model",
+            "description": (
+                "Moonshine Tiny is included for offline English dictation on CPU."
+                if starter else "custom local faster-whisper model"
+            ),
             "cache_dir": str(model_path),
-            "available": is_valid_faster_whisper_model_dir(model_path),
-            "revision": "local folder",
+            "available": available,
+            "revision": marker["revision"] if marker else "local folder",
             "size_bytes": size_bytes,
             "size_text": format_size(size_bytes),
             "source_type": "local",
-            "custom": True,
+            "custom": not starter,
         }
 
-    tier = model_choice if model_choice in model_choices(custom_models) else DEFAULT_SETTINGS["model"]
+    tier = model_choice if custom_source or model_choice in MODEL_CHOICES else DEFAULT_SETTINGS["model"]
     model_name = model_tier_to_name(tier, custom_models)
     repo_id = model_tier_to_repo(tier, custom_models)
     repo_dir = repo_cache_dir(repo_id, cache_root=cache_root)

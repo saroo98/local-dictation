@@ -112,4 +112,30 @@ class AudioLatencyTests(unittest.TestCase):
         for level, quiet in ((0.0, True), (0.99, True), (1.0, False), (1.01, False)):
             with self.subTest(level=level):
                 samples = app.np.full((frames, 1), level * app.config.MIN_AUDIO_RMS, dtype='float32')
-                self.assertEqual(app.audio_is_too_quiet(samples), quiet)
+                self.assertEqual(app.prepare_speech(samples) is None, quiet)
+
+    def test_quiet_speech_late_in_a_recording_keeps_all_samples_and_headroom(self):
+        wave = app.np.zeros(17 * app.config.SAMPLE_RATE, dtype="float32")
+        wave[-app.config.SAMPLE_RATE:] = 0.001
+        wave[-1] = 0.25
+        with patch("faster_whisper.vad.get_speech_timestamps", side_effect=[[], [{"start": 0}]]) as vad:
+            result = app.prepare_speech(wave)
+        self.assertEqual(vad.call_count, 2)
+        self.assertEqual(len(result), len(wave))
+        self.assertAlmostEqual(result.max(), 0.95)
+        self.assertGreater(result[-2], wave[-2])
+        self.assertEqual(wave[-1], 0.25)
+
+    def test_normal_audio_and_digital_silence_do_not_invoke_the_detector(self):
+        wave = app.np.full(16000, 0.25, dtype="float32")
+        with patch("faster_whisper.vad.get_speech_timestamps") as vad:
+            self.assertTrue(app.np.shares_memory(app.prepare_speech(wave), wave))
+            for level in (0, float("nan"), float("inf")):
+                self.assertIsNone(app.prepare_speech(app.np.full_like(wave, level)))
+        vad.assert_not_called()
+
+    def test_quiet_background_noise_is_not_sent_to_the_decoder(self):
+        noise = app.np.random.default_rng(751).normal(0, 0.001, 32000).astype("float32")
+        with patch.object(app, "decode_transcript") as decode:
+            self.assertEqual(app.transcribe_audio(noise), "")
+        decode.assert_not_called()
