@@ -27,14 +27,18 @@ function Assert-StagedCudaLibraries {
     }
 }
 
-if ($SkipBackend) {
-    Assert-StagedCudaLibraries
-    return
-}
-
 $Python = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 if (-not (Test-Path -LiteralPath $Python)) {
     throw "Python environment missing. Create .venv in the repository root and install backend requirements."
+}
+
+# The dev shell runs the frozen sidecar directly from binaries.
+& $Python (Join-Path $ScriptDir "prepare-starter.py") --download --sidecar
+if ($LASTEXITCODE -ne 0) { throw "English starter model verification failed." }
+
+if ($SkipBackend) {
+    Assert-StagedCudaLibraries
+    return
 }
 
 try {
