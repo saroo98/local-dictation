@@ -46,7 +46,7 @@ export function ModelCard({ model, onDownload, onCopyPath, onOpenFolder, disable
         </p>
         {downloadFailed ? <p className="text-sm text-destructive">{model.download_error || 'Download failed.'}</p> : null}
         {bundled ? (
-          <p className="mt-auto text-sm">In Settings, choose Starter English and set Input Language to English (US).</p>
+          <p className="mt-auto text-sm">In Settings, choose Starter English, set Input Language to English (US) and set Device to Auto or CPU.</p>
         ) : <div className="wrap-anywhere rounded-xl bg-secondary/60 p-3 text-xs text-muted-foreground">
           {model.repo_id && <p className="mb-1 font-medium text-foreground">{model.repo_id}</p>}
           <p>{model.cache_dir}</p>

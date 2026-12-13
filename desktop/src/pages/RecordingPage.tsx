@@ -92,7 +92,11 @@ export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
           <AlertDescription>
             {state.connection_error || state.error || 'Recording resources are unavailable. Check Models and your microphone settings.'}
             <div className="mt-3 flex flex-wrap gap-2">
-              {state.recording_ready === false ? <Button variant="outline" disabled={pending || Boolean(state.loading) || state.connected === false} onClick={() => void retryResources()}>Retry resources</Button> : null}
+              {state.recording_ready === false ? (
+                <Button variant="outline" disabled={pending || state.loading || state.recording || state.transcribing || state.connected === false} onClick={() => void retryResources()}>
+                  Retry resources
+                </Button>
+              ) : null}
               <Button variant="outline" onClick={() => navigate('models')}>Open Models</Button>
               <Button variant="outline" onClick={() => navigate('settings')}>Open Settings</Button>
             </div>

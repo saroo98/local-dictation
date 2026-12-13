@@ -115,6 +115,16 @@ export function SettingsPage() {
   const unchangedUltra = ultra && settings.model === state?.activeModel && settings.language === state.activeLanguage
   const incompatibleDevice = starter && settings.device_mode === 'cuda'
   const saveDisabled = formDisabled || browsing || incompatibleDevice || (incompatible && !unchangedUltra)
+  let modelHelp
+  if (starter && !selectedModel && models.length) {
+    modelHelp = 'Repair the installation to restore Starter English or select another installed model.'
+  } else if (selectedModel && !selectedModel.available) {
+    modelHelp = selectedModel.source_type === 'local'
+      ? 'Restore the model folder, then choose Check folders again on Models.'
+      : `Download ${selectedModel.tier} on Models before using it.`
+  } else if (!incompatible && !incompatibleDevice && state?.recording_ready === false && !state.loading && settings.model === state.activeModel && selectedModel?.available) {
+    modelHelp = 'This model is already selected. Choose Retry resources on Models to load it and check your microphone.'
+  }
 
   async function saveChanges() {
     if (!settings || savePending.current || saveDisabled) return
@@ -170,9 +180,7 @@ export function SettingsPage() {
           <SettingsField
             id="model"
             label="Model"
-            help={!incompatible && !incompatibleDevice && state?.recording_ready === false && !state.loading && settings.model === state.activeModel && selectedModel?.available
-              ? 'This model is already selected. Choose Retry resources on Models to load it and check your microphone.'
-              : undefined}
+            help={modelHelp}
           >
             <SimpleSelect
               id="model"

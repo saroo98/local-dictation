@@ -56,12 +56,12 @@ MODEL_TIER_TO_REPO: Dict[str, str] = {
 }
 
 MODEL_TIER_DESCRIPTIONS: Dict[str, str] = {
-    "Fast": "lowest latency, good for short notes",
-    "Balanced": "default; strong quality, quick",
-    "High Accuracy": "best quality, slower",
-    "Ultra Fast English": "fastest English-only model",
-    "Compact Multilingual": "small multilingual fallback",
-    "Medium Quality": "middle ground between base and large",
+    "Fast": "A multilingual Whisper model for short notes.",
+    "Balanced": "Whisper Turbo balances speed and accuracy across languages.",
+    "High Accuracy": "The full Whisper large-v3 model prioritizes accuracy.",
+    "Ultra Fast English": "A small English-only Whisper model. Auto Detect still transcribes in English.",
+    "Compact Multilingual": "A compact Whisper model for multiple languages and automatic language detection.",
+    "Medium Quality": "Whisper Medium supports multiple languages with a smaller download than High Accuracy.",
 }
 
 MODEL_TIER_EXPECTED_SIZE_TEXT: Dict[str, str] = {
