@@ -1,5 +1,6 @@
 # Implementation verification
 
+For 0.4.0 see the [installed Windows checks and recognition tests](windows-performance-040.md).
 For 0.3.0 see the [Windows verification and English model comparison](windows-performance-030.md).
 For 0.2.0 see the [Windows performance and reliability report](windows-performance.md).
 The following records describe earlier versions.

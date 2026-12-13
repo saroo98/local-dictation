@@ -1,7 +1,9 @@
 # Audit evidence
 
-The December Windows measurements are in [windows-performance.json](windows-performance.json)
-and [windows-performance-030.json](windows-performance-030.json). The
+The December Windows measurements are in [windows-performance.json](windows-performance.json),
+[windows-performance-030.json](windows-performance-030.json) and
+[windows-performance-040.json](windows-performance-040.json). Read the
+[0.4.0 report](../windows-performance-040.md) for the installed checks and limitations. The
 [English model screen](english-starter-screen.csv) records repository revisions,
 metadata and screening reasons. Read the [0.3.0 report](../windows-performance-030.md)
 for selection criteria, recognition tests and limitations.

@@ -5,6 +5,8 @@
 | `backend/bubble_dictate.py` | Audio, inference, state, paste, control server and legacy Tk interface |
 | `backend/settings.py` | Settings validation, models, local availability and exports |
 | `backend/starter.py` | English Moonshine Tiny inference on CPU and long recording segmentation |
+| `backend/turbo.py` | Optional NVIDIA worker discovery, private pipes, readiness and cleanup |
+| `scripts/prepare-turbo.py`, `scripts/turbo-worker.cpp` | Pinned add-on installation and resident whisper.cpp inference |
 | `scripts/prepare-starter.py` | Pinned English model staging, SHA-256 verification and licenses |
 | `backend/persistence.py` | Atomic JSON replacement and explicit corrupt-file recovery |
 | `backend/control_bridge.py` | JSON routing and response envelopes |
@@ -23,7 +25,7 @@
 ```text
 React interface -> typed bridge -> Tauri command
   -> newline JSON over 127.0.0.1:49731 -> Python router/runtime
-  -> in-memory audio -> faster-whisper or Moonshine Tiny -> transcript
+  -> in-memory audio -> faster-whisper, Moonshine Tiny or Turbo Q5 -> transcript
   -> clipboard/paste, local history and frontend state
 ```
 
@@ -54,7 +56,7 @@ session and check the writable target identity, history revision and clipboard
 sequence again before injection. A failed clipboard operation preserves the
 text. Manual copying from native views uses the Windows Unicode clipboard.
 
-Audio driver startup overlaps model loading. The Whisper probe runs the feature
+Audio driver startup overlaps model loading. The faster-whisper probe runs the feature
 extractor, encoder and a single decoder step.
 Normal speech keeps the trained input window and decoding options. Auto mode
 can retry CUDA startup with lower-memory weights or fall back to CPU. If a
@@ -67,10 +69,23 @@ When the selected model is Starter English, the sidecar opens two quantized
 ONNX graphs from `starter-english/` beside the executable. The CPU worker
 limit is four. The decoder cache belongs to one window of one utterance.
 Clips longer than 24 seconds split at low-energy intervals. Each window
-goes through the speech check before recognition. Both engines can use
+goes through the speech check before recognition. All engines can use
 the bundled Silero detector to recover faint speech. A fresh English
 profile with no cached Balanced model can use the starter offline. The
 model picker keeps previously registered custom names and paths.
+
+Turbo Q5 only runs from its dedicated per-user add-on directory with the
+app's CUDA libraries. Its private Windows worker loads one model, warms up
+with synthetic silence and handles length-prefixed 16 kHz float PCM and
+UTF-8 text. It has no listening socket. The app checks worker liveness before
+capture. A worker lost during recording can be restarted before processing the
+captured audio. A truncated response fails the operation. Switching models
+releases the worker. The optional pack is excluded from both installers.
+
+The CPU Whisper allocator retains up to 512 MiB of scratch space on machines
+reporting at least 8 GiB free and under 70% memory load at startup. Otherwise
+it retains the smaller 64 MiB limit. An explicit `CT2_CPU_ALLOCATOR_CACHE_MB`
+overrides the choice. The starter keeps a separate decoder allocation pool.
 
 Each webview shares one serialized state stream and pauses it while hidden.
 The local bridge can wait up to 1.2 seconds for a newer state revision.

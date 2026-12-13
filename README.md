@@ -10,10 +10,11 @@ a floating bubble or a keyboard shortcut, then copy the transcript or paste it
 into a writable field in another app. Moonshine and Whisper run on your
 computer without a cloud speech service or an app account.
 
-**Current source is 0.3.0.** Both installer variants built from this source
+**Current source is 0.4.0.** Both installer variants built from this source
 include **Starter English**, a 32 MB quantized Moonshine Tiny model for
-offline CPU dictation. See the [model comparison and Windows measurements](docs/windows-performance-030.md)
-and the [previous performance audit](docs/windows-performance.md).
+offline CPU dictation. NVIDIA users can also install [Turbo Q5](#optional-turbo-q5-for-nvidia).
+See the [Windows measurements](docs/windows-performance-040.md) and
+[English model comparison](docs/windows-performance-030.md).
 
 **Published release 0.1.2** · [Download the Windows x64 installer](https://github.com/saroo98/local-dictation/releases/download/v0.1.2/Local.Dictation_0.1.2_x64-setup.exe)
 or open the [release notes and SHA-256 checksum](https://github.com/saroo98/local-dictation/releases/tag/v0.1.2).
@@ -29,7 +30,7 @@ download approximately 1.43 GB. That older release requires a separate model dow
   delivery to another app fails.
 - **Local AI models** include Starter English, downloadable Whisper models
   and compatible faster-whisper/CTranslate2 folders.
-- **CPU and NVIDIA CUDA** support includes a lower-memory CUDA retry during
+- **CPU and NVIDIA CUDA** support for faster-whisper includes a lower-memory CUDA retry during
   automatic startup. Auto can retry a recording on CPU if the GPU runs out
   of memory during recognition. Explicit device selection stays in effect.
 - **History and exports:** keep the last five transcripts locally, copy recent
@@ -44,13 +45,13 @@ enough memory and disk space for your selected model. CUDA mode also needs a
 compatible NVIDIA GPU and driver. CPU mode does not require an NVIDIA GPU.
 
 1. Download and run the Windows installer, then open **Local Dictation**.
-2. On a new English profile in 0.3.0, the app uses **Starter English** if
+2. On a new English profile in 0.4.0, the app uses **Starter English** if
    Balanced is unavailable locally. Upgrades preserve saved choices.
    Starter requires **English (US)** and **Auto** or **CPU**.
 3. For higher accuracy, other languages or language detection, open **Models**
    and download a multilingual model or add a compatible local folder.
    Select the model, language and device in **Settings**, then save.
-   **Auto** permits CPU fallback. **CUDA** reports a failure if GPU loading fails.
+   With faster-whisper, **Auto** permits CPU fallback. **CUDA** reports a failure if GPU loading fails.
 4. Wait for recording resources to become ready. If a model or microphone fails,
    use **Retry resources** on Recording or Help/About after resolving the issue.
 5. Focus the text field where you want to dictate. Click the bubble or press
@@ -67,7 +68,7 @@ exit the app and its owned backend. A shortcut during transcription is ignored.
 
 ### Transcribe a WAV file
 
-The 0.3.0 backend can write text beside a 16 kHz mono 16-bit PCM WAV file.
+The backend can write text beside a 16 kHz mono 16-bit PCM WAV file.
 It uses your selected local model, leaves existing text files alone and
 doesn't open the microphone, paste text or add an entry to history.
 
@@ -156,6 +157,35 @@ versions to receive fixes. See [Microsoft's distribution guidance](https://learn
 Python resolution is constrained by `backend/requirements-lock.txt`; optional
 CUDA dependencies have their own lock. JavaScript and Rust dependency versions
 are recorded in their lockfiles.
+
+### Optional Turbo Q5 for NVIDIA
+
+For a quicker multilingual option on a supported NVIDIA GPU, install the
+CUDA build first. Turbo Q5 uses a separate 1.26 GB pack. It requires an
+NVIDIA driver, the Microsoft Visual C++ x64 runtime and enough GPU memory.
+Auto and CUDA both run it on the GPU. Select Balanced for automatic CPU
+fallback. Quality varies by language. See the
+[speech comparison](docs/windows-performance-040.md#recognition).
+
+From the source tree with Python 3.12 and Visual Studio Build Tools for
+x64 C++ installed, run the following command once.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\prepare-turbo.py --download --install
+```
+
+This fetches pinned [whisper.cpp libraries](https://github.com/ggml-org/whisper.cpp/releases/tag/b5907),
+headers, [Whisper Turbo Q5 weights](https://huggingface.co/ggerganov/whisper.cpp/blob/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin)
+and license files. It verifies the inputs, compiles the worker, checks the
+copy and refuses to overwrite an existing pack. Omit `--download` to use only
+the verified build cache or omit `--install` to stage files without installing.
+Restart the app and choose **Settings → Model → Turbo Q5**. Save with
+**Auto** or **CUDA**. Your existing model remains selected until you do this.
+
+To remove the pack, switch models and quit the app first. Move the
+`%LOCALAPPDATA%\Local Dictation Models\Turbo Q5` folder out of that location.
+It is separate from the app uninstaller. Use only trusted builds of the
+pack because it contains native executable code.
 
 ### Checks
 
