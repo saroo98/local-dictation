@@ -7,6 +7,25 @@ from unittest.mock import Mock, patch
 import bubble_dictate as app
 
 
+class CpuCacheTests(unittest.TestCase):
+    def test_small_or_busy_machines_keep_the_small_cache(self):
+        for available, load, expected in ((2, 30, 64), (9, 80, 64), (8, 69, 512)):
+            def read(pointer):
+                status = pointer._obj
+                self.assertEqual(status.length, 64)
+                status.available_physical = available * 1024**3
+                status.load_percent = load
+                return 1
+
+            with patch.object(app.ctypes.windll.kernel32, 'GlobalMemoryStatusEx', side_effect=read):
+                self.assertEqual(app.cpu_cache_mb(), expected)
+
+    def test_unknown_memory_does_not_expand_cache(self):
+        with patch.object(app.ctypes.windll.kernel32, 'GlobalMemoryStatusEx', side_effect=[0, OSError()]):
+            self.assertEqual(app.cpu_cache_mb(), 64)
+            self.assertEqual(app.cpu_cache_mb(), 64)
+
+
 class StartupTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.multiple(

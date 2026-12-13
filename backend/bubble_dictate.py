@@ -65,10 +65,32 @@ def add_nvidia_dll_dirs() -> None:
 
 add_nvidia_dll_dirs()
 
+
+def cpu_cache_mb() -> int:
+    """Allow a full Whisper encoder workspace only on Windows hosts with RAM to spare."""
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [
+            ("length", wintypes.DWORD), ("load_percent", wintypes.DWORD),
+            ("total_physical", ctypes.c_uint64), ("available_physical", ctypes.c_uint64),
+            ("total_pagefile", ctypes.c_uint64), ("available_pagefile", ctypes.c_uint64),
+            ("total_virtual", ctypes.c_uint64), ("available_virtual", ctypes.c_uint64),
+            ("available_extended", ctypes.c_uint64),
+        ]
+
+    status = MemoryStatus(ctypes.sizeof(MemoryStatus))
+    try:
+        if (ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+                and status.available_physical >= 8 * 1024**3 and status.load_percent < 70):
+            return 512
+    except (AttributeError, OSError):
+        pass
+    return 64
+
+
 # Bound worker spin after inference and reuse short-lived CPU buffers.
 os.environ.setdefault("KMP_BLOCKTIME", "1")
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
-os.environ.setdefault("CT2_CPU_ALLOCATOR_CACHE_MB", "64")
+os.environ.setdefault("CT2_CPU_ALLOCATOR_CACHE_MB", str(cpu_cache_mb()))
 
 
 import config
