@@ -40,6 +40,12 @@ try {
     & (Join-Path $PSScriptRoot "build-backend-sidecar.ps1") -CpuOnly:$CpuOnly -SkipBackend:$SkipBackend
     if (-not $SkipBackend -and $LASTEXITCODE -ne 0) { throw "Backend build failed." }
     $BinaryDir = Join-Path $DesktopRoot "src-tauri\binaries"
+    $Bundle = (Get-Content -LiteralPath (Join-Path $DesktopRoot "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json).bundle
+    $Backend = Join-Path $BinaryDir "local-dictation-backend-x86_64-pc-windows-msvc.exe"
+    if ($Bundle.externalBin -notcontains "binaries/local-dictation-backend" -or
+        -not (Test-Path -LiteralPath $Backend -PathType Leaf) -or (Get-Item -LiteralPath $Backend).Length -eq 0) {
+        throw "The Windows x64 installer requires a bundled speech engine. Rebuild the sidecar before packaging."
+    }
     $NoticeArgs = @()
     if (-not $CpuOnly) { $NoticeArgs += "--cuda" }
     & (Join-Path $RepoRoot ".venv\Scripts\python.exe") (Join-Path $PSScriptRoot "prepare-notices.py") @NoticeArgs

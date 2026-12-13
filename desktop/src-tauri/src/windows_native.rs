@@ -252,6 +252,14 @@ impl ManagedTree {
         }
     }
 
+    /// Sleep in the kernel while the launcher lives. Workers may outlive it,
+    /// so the caller must still check the whole job before starting a new one.
+    pub(crate) fn wait_for_launcher_exit(&self) {
+        unsafe {
+            WaitForSingleObject(self.process.as_raw_handle(), u32::MAX);
+        }
+    }
+
     pub(crate) fn active_processes(&self) -> Result<u32, String> {
         unsafe {
             let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = zeroed();

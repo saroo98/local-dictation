@@ -231,6 +231,7 @@ struct BackendStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LifecycleOperation {
     Start,
+    Recover,
     Stop,
     Restart,
     Quit,
@@ -246,9 +247,21 @@ struct BackendManager {
     reached_health: bool,
     operation: Option<LifecycleOperation>,
     quitting: bool,
+    retries: usize,
+    retry_at: Option<Instant>,
+    supervisor: Option<thread::Thread>,
 }
 
 impl BackendManager {
+    fn schedule_recovery(&mut self) {
+        if self.quitting || self.owned() || self.retry_at.is_some() {
+            return;
+        }
+        if let Some(delay) = [500, 2_000, 8_000].get(self.retries) {
+            self.retry_at = Some(Instant::now() + Duration::from_millis(*delay));
+        }
+    }
+
     fn owned(&self) -> bool {
         self.child.is_some()
     }
@@ -799,6 +812,9 @@ fn quit_backend_blocking(app: tauri::AppHandle) -> Result<(), String> {
         if let Ok(mut state) = manager.lock() {
             state.last_error = Some(error.to_string());
             state.quitting = false;
+            if let Some(worker) = &state.supervisor {
+                worker.unpark();
+            }
         }
         let _ = show_main_window_with_route(&app, Some("help".to_string()));
         app.dialog()
@@ -945,6 +961,15 @@ fn reserve_operation(
     if state.operation.is_some() {
         return Ok(false);
     }
+    if operation == LifecycleOperation::Recover {
+        if state.owned() || !state.retry_at.is_some_and(|when| when <= Instant::now()) {
+            return Ok(false);
+        }
+        state.retries += 1;
+    } else {
+        state.retries = 0;
+    }
+    state.retry_at = None;
     state.operation = Some(operation);
     Ok(true)
 }
@@ -959,6 +984,13 @@ fn refresh_managed_launch(manager: &Mutex<BackendManager>) -> Result<BackendMana
                     .lock()
                     .map_err(|_| "Backend manager lock poisoned.".to_string())?;
                 if state.launch_id == snapshot.launch_id {
+                    if state
+                        .started_at
+                        .is_some_and(|at| at.elapsed() >= Duration::from_secs(60))
+                        && state.reached_health
+                    {
+                        state.retries = 0;
+                    }
                     state.clear_launch();
                     state.last_error = match state.operation {
                         Some(
@@ -975,6 +1007,9 @@ fn refresh_managed_launch(manager: &Mutex<BackendManager>) -> Result<BackendMana
                             }
                         )),
                     };
+                    if state.last_error.is_some() {
+                        state.schedule_recovery();
+                    }
                 }
             }
             Ok(true) => {}
@@ -1042,6 +1077,8 @@ fn status_starting(manager: &BackendManager) -> BackendStatus {
             .is_some_and(|started_at| started_at.elapsed() >= BACKEND_START_TIMEOUT);
     let message = if stopping {
         "Stopping the owned backend."
+    } else if manager.retry_at.is_some() || operation == Some(LifecycleOperation::Recover) {
+        "Reconnecting to local dictation."
     } else if operation == Some(LifecycleOperation::Restart) {
         "Restarting the owned backend."
     } else if timed_out {
@@ -1125,10 +1162,16 @@ fn status_from_health_error(error: &BridgeError, manager: &BackendManager) -> Ba
 fn record_health(
     manager: &Mutex<BackendManager>,
     health: &BackendHealth,
+    observed_launch: Option<&str>,
 ) -> Result<BackendManager, String> {
     let mut state = manager
         .lock()
         .map_err(|_| "Backend manager lock poisoned.".to_string())?;
+    // A reply from a job that just exited must not cancel its replacement.
+    if observed_launch != state.launch_id.as_deref() {
+        return Ok(state.clone());
+    }
+    state.retry_at = None;
     if state.matches_health(health) {
         state.reached_health = true;
         state.last_error = None;
@@ -1143,12 +1186,12 @@ fn record_health(
 
 fn current_backend_status(manager: &Mutex<BackendManager>) -> Result<BackendStatus, String> {
     let snapshot = refresh_managed_launch(manager)?;
-    if snapshot.operation.is_some() {
+    if snapshot.operation.is_some() || snapshot.retry_at.is_some() {
         return Ok(status_starting(&snapshot));
     }
     match health_from_bridge() {
         Ok(health) => {
-            let snapshot = record_health(manager, &health)?;
+            let snapshot = record_health(manager, &health, snapshot.launch_id.as_deref())?;
             Ok(status_ready(health, &snapshot))
         }
         Err(error) => Ok(status_from_health_error(&error, &snapshot)),
@@ -1203,27 +1246,44 @@ fn spawn_backend(
     #[cfg(not(debug_assertions))]
     let python_available = false;
     let (executable, args, workdir, launch_kind) = match choose_backend_launch_strategy(
-        cfg!(debug_assertions), sidecar.is_ok(), python_available,
+        cfg!(debug_assertions),
+        sidecar.is_ok(),
+        python_available,
     ) {
         BackendLaunchStrategy::Sidecar => {
             let executable = sidecar?;
-            let workdir = executable.parent().map(PathBuf::from).ok_or_else(|| "Backend sidecar has no directory.".to_string())?;
-            (executable, backend_sidecar_args().map(OsString::from).to_vec(), workdir, "sidecar")
+            let workdir = executable
+                .parent()
+                .map(PathBuf::from)
+                .ok_or_else(|| "Backend sidecar has no directory.".to_string())?;
+            (
+                executable,
+                backend_sidecar_args().map(OsString::from).to_vec(),
+                workdir,
+                "sidecar",
+            )
         }
         BackendLaunchStrategy::PythonFallback => {
             #[cfg(debug_assertions)]
             {
                 let script = backend_script()?;
                 let workdir = backend_workdir(&script);
-                (python?, vec![script.into_os_string(), OsString::from("--api")], workdir, "python-fallback")
+                (
+                    python?,
+                    vec![script.into_os_string(), OsString::from("--api")],
+                    workdir,
+                    "python-fallback",
+                )
             }
             #[cfg(not(debug_assertions))]
             return Err("Python fallback is only available in debug builds.".to_string());
         }
-        BackendLaunchStrategy::MissingRequiredSidecar => return Err(format!(
-            "Backend sidecar is required for packaged builds. Build it with npm run build:backend. {}",
-            sidecar.err().unwrap_or_default()
-        )),
+        BackendLaunchStrategy::MissingRequiredSidecar => {
+            return Err(
+                "A required app file is missing. Reinstall Local Dictation to restore it."
+                    .to_string(),
+            )
+        }
     };
     let owner_pid = std::process::id().to_string();
     let cuda_directory = app
@@ -1322,7 +1382,7 @@ fn start_backend_blocking(app: &tauri::AppHandle) -> Result<BackendStatus, Strin
     let snapshot = refresh_managed_launch(&manager)?;
     match health_before_start(control_address(), snapshot.owned()) {
         Ok(health) => {
-            let snapshot = record_health(&manager, &health)?;
+            let snapshot = record_health(&manager, &health, snapshot.launch_id.as_deref())?;
             return Ok(status_ready(health, &snapshot));
         }
         // A previously healthy process may be busy. Only an explicit restart can replace it.
@@ -1352,6 +1412,7 @@ fn start_backend_blocking(app: &tauri::AppHandle) -> Result<BackendStatus, Strin
     state.launch_id = Some(launch_id);
     state.launch_kind = Some(launch_kind);
     state.started_at = Some(Instant::now());
+    state.retry_at = None;
     state.last_error = None;
     state.reached_health = false;
     Ok(status_starting(&state))
@@ -1390,12 +1451,47 @@ impl Drop for LifecycleGuard {
         if let Ok(mut state) = manager.lock() {
             if state.operation == Some(self.operation) {
                 state.operation = None;
+                if let Some(worker) = &state.supervisor {
+                    worker.unpark();
+                }
             }
         };
     }
 }
 
 type LifecycleTask = tauri::async_runtime::JoinHandle<Result<BackendStatus, String>>;
+
+// Keep recovery independent of WebView timers, including when all windows are hidden.
+// Never replace a live job on the strength of a missed health check.
+fn supervise_backend(app: tauri::AppHandle) {
+    let manager = app.state::<Mutex<BackendManager>>();
+    if let Ok(mut state) = manager.lock() {
+        state.supervisor = Some(thread::current());
+    }
+    while wait_for_recovery(&manager).is_ok() {
+        let _ = dispatch_lifecycle(&app, LifecycleOperation::Recover);
+    }
+}
+
+fn wait_for_recovery(manager: &Mutex<BackendManager>) -> Result<(), String> {
+    loop {
+        let snapshot = refresh_managed_launch(manager)?;
+        if snapshot.operation.is_some() || snapshot.quitting {
+            thread::park();
+        } else if let Some(when) = snapshot.retry_at {
+            if when <= Instant::now() {
+                return Ok(());
+            }
+            thread::park_timeout(when.saturating_duration_since(Instant::now()));
+        } else if let Some(_child) = snapshot.child {
+            #[cfg(windows)]
+            _child.tree.wait_for_launcher_exit();
+            thread::park_timeout(BACKEND_START_POLL);
+        } else {
+            thread::park();
+        }
+    }
+}
 
 fn dispatch_lifecycle(
     app: &tauri::AppHandle,
@@ -1412,18 +1508,31 @@ fn dispatch_lifecycle(
     Ok(Some(tauri::async_runtime::spawn_blocking(move || {
         let app = &guard.app;
         let result = match operation {
-            LifecycleOperation::Start => start_backend_blocking(app),
+            LifecycleOperation::Start | LifecycleOperation::Recover => start_backend_blocking(app),
             LifecycleOperation::Stop | LifecycleOperation::Quit => stop_backend_blocking(app),
             LifecycleOperation::Restart => {
                 stop_backend_blocking(app).and_then(|_| start_backend_blocking(app))
             }
         };
-        if let Err(error) = &result {
-            let manager = app.state::<Mutex<BackendManager>>();
-            if let Ok(mut state) = manager.lock() {
+        let manager = app.state::<Mutex<BackendManager>>();
+        let mut result = result;
+        if let Ok(mut state) = manager.lock() {
+            if let Err(error) = &result {
                 state.last_error = Some(error.clone());
-            };
+            }
+            if !matches!(
+                operation,
+                LifecycleOperation::Stop | LifecycleOperation::Quit
+            ) && !state.owned()
+                && !matches!(&result, Ok(status) if status.status == "ready")
+            {
+                state.schedule_recovery();
+                if state.retry_at.is_some() {
+                    result = Ok(status_starting(&state));
+                }
+            }
         }
+        drop(manager);
         drop(guard);
         result
     })))
@@ -1841,6 +1950,8 @@ pub fn run() {
     // The single-instance check completed in build(). Overlap backend startup with WebView creation.
     let _ = dispatch_lifecycle(app.handle(), LifecycleOperation::Start)
         .expect("could not reserve initial backend startup");
+    let handle = app.handle().clone();
+    thread::spawn(move || supervise_backend(handle));
     app.run(|_, _| {});
 }
 
@@ -1887,6 +1998,70 @@ mod tests {
             BackendLaunchStrategy::MissingRequiredSidecar
         );
         assert_eq!(backend_sidecar_args(), ["--api"]);
+    }
+
+    #[test]
+    fn recovery_backs_off_and_stops_after_three_failures() {
+        let manager = Mutex::new(BackendManager::default());
+        for attempts in 1..=3 {
+            manager.lock().unwrap().schedule_recovery();
+            assert!(!reserve_operation(&manager, LifecycleOperation::Recover).unwrap());
+            manager.lock().unwrap().retry_at = Some(Instant::now());
+            assert!(reserve_operation(&manager, LifecycleOperation::Recover).unwrap());
+            let mut state = manager.lock().unwrap();
+            assert_eq!(state.retries, attempts);
+            assert!(state.retry_at.is_none());
+            state.operation = None;
+        }
+        manager.lock().unwrap().schedule_recovery();
+        assert!(manager.lock().unwrap().retry_at.is_none());
+        assert!(reserve_operation(&manager, LifecycleOperation::Start).unwrap());
+        assert_eq!(manager.lock().unwrap().retries, 0);
+    }
+
+    #[test]
+    fn manual_stop_and_new_connections_cancel_scheduled_recovery() {
+        let manager = Mutex::new(BackendManager::default());
+        manager.lock().unwrap().retry_at = Some(Instant::now());
+        assert!(reserve_operation(&manager, LifecycleOperation::Stop).unwrap());
+        manager.lock().unwrap().operation = None;
+        assert!(!reserve_operation(&manager, LifecycleOperation::Recover).unwrap());
+        manager.lock().unwrap().retry_at = Some(Instant::now());
+        let other = parse_backend_health(&health_response(4, Some("independent"))).unwrap();
+        record_health(&manager, &other, None).unwrap();
+        assert!(!reserve_operation(&manager, LifecycleOperation::Recover).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_unexpected_job_exit_schedules_one_recovery_without_touching_a_live_job() {
+        let child = Arc::new(ManagedBackendChild {
+            tree: windows_native::ManagedTree::test_fixture("worker"),
+        });
+        let manager = Mutex::new(BackendManager {
+            child: Some(child.clone()),
+            launch_id: Some("crashed".into()),
+            started_at: Some(Instant::now() - Duration::from_secs(61)),
+            reached_health: true,
+            retries: 3,
+            ..BackendManager::default()
+        });
+        assert!(refresh_managed_launch(&manager).unwrap().retry_at.is_none());
+        assert!(!reserve_operation(&manager, LifecycleOperation::Recover).unwrap());
+        child.terminate().unwrap();
+        child.tree.wait_for_launcher_exit();
+        assert!(wait_for_owned_exit(&child, Duration::from_secs(3)).unwrap());
+        let snapshot = refresh_managed_launch(&manager).unwrap();
+        assert!(!snapshot.owned());
+        assert_eq!(snapshot.retries, 0);
+        assert!(snapshot.retry_at.is_some());
+        assert_eq!(current_backend_status(&manager).unwrap().status, "starting");
+        let late = parse_backend_health(&health_response(4, Some("crashed"))).unwrap();
+        record_health(&manager, &late, Some("crashed")).unwrap();
+        assert_eq!(manager.lock().unwrap().retry_at, snapshot.retry_at);
+        wait_for_recovery(&manager).unwrap();
+        assert!(reserve_operation(&manager, LifecycleOperation::Recover).unwrap());
+        assert!(!reserve_operation(&manager, LifecycleOperation::Recover).unwrap());
     }
 
     #[test]
