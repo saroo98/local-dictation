@@ -56,6 +56,10 @@ class StarterEnglish:
         options.enable_cpu_mem_arena = False
         providers = ["CPUExecutionProvider"]
         self.encoder = ort.InferenceSession(str(folder / "encoder.onnx"), options, providers=providers)
+        # The merged decoder runs for each token. Cache its small allocations
+        # without building a reuse plan across the two dynamic cache branches.
+        options.enable_mem_reuse = False
+        options.enable_cpu_mem_arena = True
         # ORT 1.26 cannot optimize the shared scale inside this merged decoder's If branches.
         self.decoder = ort.InferenceSession(
             str(folder / "decoder.onnx"), options, providers=providers,
