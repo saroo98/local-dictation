@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -112,7 +112,7 @@ describe('UI polish fixes', () => {
 
     const modelTrigger = await screen.findByLabelText('Model')
     expect(modelTrigger).toHaveTextContent('Balanced')
-    expect(modelTrigger).toHaveTextContent('(1.62 GB)')
+    await waitFor(() => expect(modelTrigger).toHaveTextContent('(1.62 GB)'))
 
     await user.click(modelTrigger)
     const ultraFastSize = await screen.findByText('(79 MB)')

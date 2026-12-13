@@ -1355,17 +1355,18 @@ def control_download_model(args: dict) -> dict:
     return {"choice": choice, "status": "downloading"}
 
 
-def model_path_for_choice(choice: str) -> str:
-    details = settings.model_tier_details(
-        choice,
-        custom_models=SETTINGS.get("custom_models"),
-    )
-    cache_dir = Path(str(details["cache_dir"]))
-    if details["source_type"] == "local":
-        return str(cache_dir)
-    if details["available"] or cache_dir.exists():
-        return str(cache_dir)
-    return str(settings.huggingface_cache_root())
+def model_path_for_choice(choice: str, *, for_open: bool = False) -> str:
+    custom = SETTINGS.get("custom_models")
+    source = settings.custom_model_source(choice, custom)
+    if source and not settings.is_hugging_face_repo_id(source):
+        path = Path(source)
+        if for_open and not path.is_dir():
+            raise ValueError("Local model folder unavailable. Reconnect the drive or restore the folder.")
+    else:
+        path = settings.repo_cache_dir(settings.model_tier_to_repo(choice, custom))
+        if for_open:
+            path.mkdir(parents=True, exist_ok=True)
+    return str(path)
 
 
 def control_open_model_folder(args: dict) -> str:
@@ -1373,11 +1374,10 @@ def control_open_model_folder(args: dict) -> str:
     if choice not in settings.model_choices(SETTINGS.get("custom_models")):
         raise ValueError("Unknown model choice.")
 
-    path = Path(model_path_for_choice(choice))
-    path.mkdir(parents=True, exist_ok=True)
-    os.startfile(str(path))
+    path = model_path_for_choice(choice, for_open=True)
+    os.startfile(path)
     log(f"Model folder opened from local bridge: {path}")
-    return str(path)
+    return path
 
 
 def control_copy_model_path(args: dict) -> str:
@@ -1401,7 +1401,7 @@ def control_add_custom_model(args: dict) -> dict:
 
     current_custom = list(SETTINGS.get("custom_models", []))
     normalized = settings.normalize_custom_models(
-        current_custom + [{"name": name, "source": source}]
+        current_custom + [{"name": name, "source": source}], registered=current_custom
     )
     if len(normalized) == len(current_custom):
         raise ValueError("Use a unique name and a valid Hugging Face repo ID or faster-whisper model folder.")
@@ -3623,10 +3623,9 @@ def add_custom_model_dialog() -> None:
         return
 
     candidate = [{"name": name, "source": source}]
-    normalized = settings.normalize_custom_models(
-        list(SETTINGS.get("custom_models", [])) + candidate
-    )
-    if len(normalized) == len(SETTINGS.get("custom_models", [])):
+    current_custom = SETTINGS.get("custom_models", [])
+    normalized = settings.normalize_custom_models(current_custom + candidate, registered=current_custom)
+    if len(normalized) == len(current_custom):
         messagebox.showerror(
             "Custom model",
             "Use a unique name and a valid Hugging Face repo ID or faster-whisper model folder.",

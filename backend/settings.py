@@ -129,18 +129,20 @@ LIGHT_PALETTE: Dict[str, str] = {
 }
 
 
-def merge_settings(defaults: Dict[str, Any], loaded: Any) -> Dict[str, Any]:
+def merge_settings(defaults: Dict[str, Any], loaded: Any, *, persisted: bool = False) -> Dict[str, Any]:
     merged = dict(defaults)
     if isinstance(loaded, dict):
         for key in defaults:
             if key in loaded:
                 merged[key] = loaded[key]
-    return validate_settings(merged)
+    # An existing registration survives a disconnected drive. New or edited sources must validate.
+    registered = (merged if persisted else defaults).get("custom_models", [])
+    return validate_settings(merged, registered=registered)
 
 
-def validate_settings(values: Dict[str, Any]) -> Dict[str, Any]:
+def validate_settings(values: Dict[str, Any], *, registered: Sequence[Dict[str, str]] = ()) -> Dict[str, Any]:
     result = dict(values)
-    result["custom_models"] = normalize_custom_models(result.get("custom_models"))
+    result["custom_models"] = normalize_custom_models(result.get("custom_models"), registered=registered)
 
     if result.get("language") not in LANGUAGE_CHOICES:
         result["language"] = DEFAULT_SETTINGS["language"]
@@ -196,7 +198,7 @@ def is_valid_faster_whisper_model_dir(path: Path) -> bool:
         return False
 
 
-def normalize_custom_models(value: Any) -> List[Dict[str, str]]:
+def normalize_custom_models(value: Any, *, registered: Sequence[Dict[str, str]] = ()) -> List[Dict[str, str]]:
     if not isinstance(value, list):
         return []
 
@@ -206,14 +208,18 @@ def normalize_custom_models(value: Any) -> List[Dict[str, str]]:
     for item in value:
         if not isinstance(item, dict):
             continue
-        name = str(item.get("name", "")).strip()
-        source = str(item.get("source", "")).strip()
-        if not name or not source or name in seen_names:
+        if not isinstance(item.get("name"), str) or not isinstance(item.get("source"), str):
             continue
-        if not is_hugging_face_repo_id(source) and not is_valid_faster_whisper_model_dir(Path(source)):
+        name = item["name"].strip()
+        source = item["source"].strip()
+        if not name or not source or name in seen_names or "\0" in source:
             continue
+        candidate = {"name": name, "source": source}
+        if candidate not in registered and not is_hugging_face_repo_id(source):
+            if not is_valid_faster_whisper_model_dir(Path(source)):
+                continue
         seen_names.add(name)
-        cleaned.append({"name": name, "source": source})
+        cleaned.append(candidate)
 
     return cleaned
 
@@ -299,11 +305,11 @@ def load_settings(settings_path: Path = SETTINGS_FILE) -> Dict[str, Any]:
             loaded = persistence.read_json(settings_path, dict)
         except ValueError:
             loaded = None
-    return merge_settings(DEFAULT_SETTINGS, loaded)
+    return merge_settings(DEFAULT_SETTINGS, loaded, persisted=True)
 
 
 def save_settings(values: Dict[str, Any], settings_path: Path = SETTINGS_FILE, *, recover: bool = False) -> None:
-    cleaned = validate_settings(merge_settings(DEFAULT_SETTINGS, values))
+    cleaned = merge_settings(DEFAULT_SETTINGS, values, persisted=True)
     with settings_lock:
         persistence.atomic_write_json(settings_path, cleaned, recover=recover)
 
@@ -404,12 +410,14 @@ def local_model_path(choice: str, custom_models=None, cache_root: Optional[Path]
     source = custom_model_source(choice, custom_models)
     if source and not is_hugging_face_repo_id(source):
         path = Path(source)
-    else:
-        if not source and choice not in MODEL_CHOICES:
-            raise ValueError(f"Unknown model choice: {choice}")
-        repo = repo_cache_dir(model_tier_to_repo(choice, custom_models), cache_root)
-        revision = model_revision(repo)
-        path = repo_snapshot_dir(repo, revision) if revision else None
+        if not is_valid_faster_whisper_model_dir(path):
+            raise ValueError(f"Local model folder unavailable or incomplete: {choice}. Restore the model files and retry.")
+        return path
+    if not source and choice not in MODEL_CHOICES:
+        raise ValueError(f"Unknown model choice: {choice}")
+    repo = repo_cache_dir(model_tier_to_repo(choice, custom_models), cache_root)
+    revision = model_revision(repo)
+    path = repo_snapshot_dir(repo, revision) if revision else None
     if path is None or not is_valid_faster_whisper_model_dir(path):
         raise ValueError(f"Model is not completely installed locally: {choice}. Download it from Models.")
     return path
@@ -424,14 +432,15 @@ def model_tier_details(
 
     if custom_source and not is_hugging_face_repo_id(custom_source):
         model_path = Path(custom_source)
-        size_bytes = directory_size_bytes(model_path)
+        available = is_valid_faster_whisper_model_dir(model_path)
+        size_bytes = directory_size_bytes(model_path) if available else 0
         return {
             "tier": model_choice,
             "model_name": custom_source,
             "repo_id": "",
             "description": "custom local faster-whisper model",
             "cache_dir": str(model_path),
-            "available": is_valid_faster_whisper_model_dir(model_path),
+            "available": available,
             "revision": "local folder",
             "size_bytes": size_bytes,
             "size_text": format_size(size_bytes),

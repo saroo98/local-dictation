@@ -142,7 +142,11 @@ export function SettingsPage() {
       ) : null}
       <fieldset disabled={formDisabled || browsing} className="min-w-0 space-y-4">
         <SettingsSection title="Transcription">
-          <SettingsField id="language" label="Input Language">
+          <SettingsField
+            id="language"
+            label="Input Language"
+            help={settings.language === 'Kurdish' ? 'Whisper uses automatic detection for Kurdish. It may return another language. Review the text before pasting.' : undefined}
+          >
             <SimpleSelect
               id="language"
               value={settings.language}
@@ -150,7 +154,14 @@ export function SettingsPage() {
               options={languageChoices.map((choice) => ({ label: choice, value: choice }))}
             />
           </SettingsField>
-          <SettingsField id="model" label="Model">
+          <SettingsField
+            id="model"
+            label="Model"
+            help={state?.recording_ready === false && !state.loading && settings.model === state.activeModel &&
+              models.some((model) => model.tier === settings.model && model.available)
+              ? 'This model is already selected. Choose Retry resources on Models to load it and check your microphone.'
+              : undefined}
+          >
             <SimpleSelect
               id="model"
               value={settings.model}

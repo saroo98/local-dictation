@@ -19,9 +19,12 @@ export function ModelsPage() {
   const [models, setModels] = useState<ModelInfo[]>([])
   const [error, setError] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
+  const [retry, setRetry] = useState<'idle' | 'pending' | 'requested'>('idle')
   const [revision, refresh] = useReducer((value: number) => value + 1, 0)
   const pendingDownloads = useRef(new Set<string>())
   const canRead = backendReady && state !== null && state.connected !== false
+  const selectedInstalled = models.some((model) => model.tier === state?.activeModel && model.available)
+  const disconnectedFolder = models.some((model) => model.source_type === 'local' && !model.available)
 
   const downloading = useEffectEvent((list = models) => list.some((model) => model.download_status === 'downloading'))
   useEffect(() => {
@@ -71,11 +74,27 @@ export function ModelsPage() {
     } finally { pendingDownloads.current.delete(tier) }
   }
 
+  async function retryResources() {
+    if (retry === 'pending') return
+    setRetry('pending')
+    try {
+      await bridge.retryResources()
+      await bridge.getState()
+      setRetry('requested')
+    } catch (cause) {
+      setRetry('idle')
+      toast.error(cause instanceof Error ? cause.message : 'Could not retry recording resources')
+    }
+  }
+
   return (
     <div>
       <PageHeader title="Models" description="Download a speech model or add your own, then select it in Settings." />
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <ModelOrderToggle value={order} onChange={setOrder} />
+        {disconnectedFolder && (
+          <Button variant="outline" disabled={!canRead} onClick={refresh}>Check folders again</Button>
+        )}
         <AddCustomModelDialog
           disabled={!canRead || Boolean(state?.loading)}
           onAdd={async (name, source) => {
@@ -90,6 +109,17 @@ export function ModelsPage() {
           <Button variant="outline" onClick={refresh} disabled={!canRead}>Retry models</Button>
         </div>
       ) : null}
+      {canRead && selectedInstalled && state.recording_ready === false && (
+        <div className="mb-4 flex flex-wrap items-center gap-3 text-sm">
+          <p role="status">{state.loading ? 'Loading recording resources…' : `${state.activeModel} is already selected. Retry to load it and check your microphone.`}</p>
+          <Button disabled={retry === 'pending' || state.loading || state.recording || state.transcribing} onClick={() => void retryResources()}>
+            Retry resources
+          </Button>
+          {retry === 'requested' && !state.loading && state.error && (
+            <p role="alert" className="text-destructive">{state.error}</p>
+          )}
+        </div>
+      )}
       {!loaded && !error && canRead ? <p className="mb-4 text-sm text-muted-foreground">Loading models...</p> : null}
       <div className="grid gap-4 lg:grid-cols-2">
         {orderedModels(models, order).map((model) => (

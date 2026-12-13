@@ -237,6 +237,29 @@ class MappingTests(unittest.TestCase):
 
 
 class RoundTripTests(unittest.TestCase):
+    def test_disconnected_custom_model_survives_reload_and_an_unrelated_save(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            profile = Path(temp_dir) / "settings.json"
+            folder = Path(temp_dir) / "external-model"
+            folder.mkdir()
+            for name in ("config.json", "model.bin", "tokenizer.json", "vocabulary.txt"):
+                (folder / name).write_bytes(b"x")
+            models = [{"name": "Portable", "source": str(folder)}]
+            settings.save_settings({"model": "Portable", "custom_models": models}, profile)
+            away = folder.rename(folder.with_name("disconnected"))
+
+            reloaded = settings.load_settings(profile)
+            self.assertEqual(reloaded["model"], "Portable")
+            self.assertEqual(reloaded["custom_models"], models)
+            self.assertFalse(settings.model_tier_details("Portable", custom_models=models)["available"])
+            with self.assertRaisesRegex(ValueError, "Restore"):
+                settings.local_model_path("Portable", models)
+            changed = settings.merge_settings(reloaded, {"bubble_position": [20, 30]})
+            settings.save_settings(changed, profile)
+            self.assertEqual(settings.load_settings(profile)["custom_models"], models)
+            away.rename(folder)
+            self.assertEqual(settings.local_model_path("Portable", models), folder)
+
     def test_save_then_load_roundtrips(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "settings.json"

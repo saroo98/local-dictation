@@ -611,18 +611,46 @@ class ControlBridgeTests(unittest.TestCase):
 
     def test_json_control_model_path_actions_return_paths(self) -> None:
         with (
+            tempfile.TemporaryDirectory() as cache_root,
+            patch.object(bubble_dictate.config, "MODEL_DOWNLOAD_ROOT", cache_root),
             patch.object(bubble_dictate.os, "startfile") as startfile,
             patch.object(bubble_dictate.pyperclip, "copy") as copy,
         ):
-            opened = self._json_response(json.dumps({"cmd": "open-model-folder", "args": {"choice": "Fast"}}))
             copied = self._json_response(json.dumps({"cmd": "copy-model-path", "args": {"choice": "Fast"}}))
+            opened = self._json_response(json.dumps({"cmd": "open-model-folder", "args": {"choice": "Fast"}}))
+            expected = bubble_dictate.settings.model_tier_details("Fast")["cache_dir"]
 
         self.assertTrue(opened["ok"])
         self.assertTrue(copied["ok"])
-        self.assertIsInstance(opened["data"], str)
-        self.assertIsInstance(copied["data"], str)
-        startfile.assert_called_once()
-        copy.assert_called_once_with(copied["data"])
+        self.assertEqual(opened["data"], expected)
+        self.assertEqual(copied["data"], expected)
+        startfile.assert_called_once_with(expected)
+        copy.assert_called_once_with(expected)
+
+    def test_disconnected_model_cannot_be_recreated_or_registered_as_a_new_source(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "missing"
+            stored = {"name": "Portable", "source": str(path)}
+            initial = {**bubble_dictate.settings.DEFAULT_SETTINGS, "custom_models": [stored]}
+            with (
+                patch.object(bubble_dictate, "SETTINGS", initial),
+                patch.object(bubble_dictate, "operation_error", ""),
+                patch.object(bubble_dictate.settings, "save_settings"),
+                patch.object(bubble_dictate.os, "startfile") as startfile,
+            ):
+                with self.assertRaises(ValueError):
+                    bubble_dictate.control_open_model_folder({"choice": "Portable"})
+                startfile.assert_not_called()
+                self.assertFalse(path.exists())
+                with self.assertRaises(ValueError):
+                    bubble_dictate.control_add_custom_model({"name": "New", "source": str(path)})
+                with self.assertRaises(ValueError):
+                    bubble_dictate.control_set_settings({"settings": {
+                        "custom_models": [{"name": "New", "source": str(path)}],
+                    }})
+                repo = {"name": "Added", "source": "org/repo"}
+                result = bubble_dictate.control_add_custom_model(repo)
+                self.assertEqual(result["custom_models"], [stored, repo])
 
     def test_json_control_add_custom_model_accepts_repo_and_rejects_invalid(self) -> None:
         original_settings = dict(bubble_dictate.SETTINGS)
