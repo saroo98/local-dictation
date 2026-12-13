@@ -4,6 +4,8 @@
 | --- | --- |
 | `backend/bubble_dictate.py` | Audio, inference, state, paste, control server and legacy Tk interface |
 | `backend/settings.py` | Settings validation, models, local availability and exports |
+| `backend/starter.py` | English Moonshine Tiny inference on CPU and long recording segmentation |
+| `scripts/prepare-starter.py` | Pinned English model staging, SHA-256 verification and licenses |
 | `backend/persistence.py` | Atomic JSON replacement and explicit corrupt-file recovery |
 | `backend/control_bridge.py` | JSON routing and response envelopes |
 | `backend/config.py` | Audio, inference, transport and data defaults |
@@ -21,7 +23,7 @@
 ```text
 React interface -> typed bridge -> Tauri command
   -> newline JSON over 127.0.0.1:49731 -> Python router/runtime
-  -> in-memory audio -> faster-whisper -> transcript
+  -> in-memory audio -> faster-whisper or Moonshine Tiny -> transcript
   -> clipboard/paste, local history and frontend state
 ```
 
@@ -52,11 +54,23 @@ session and check the writable target identity, history revision and clipboard
 sequence again before injection. A failed clipboard operation preserves the
 text. Manual copying from native views uses the Windows Unicode clipboard.
 
-The model probe runs the feature extractor, encoder and a single decoder step.
+Audio driver startup overlaps model loading. The Whisper probe runs the feature
+extractor, encoder and a single decoder step.
 Normal speech keeps the trained input window and decoding options. Auto mode
 can retry CUDA startup with lower-memory weights or fall back to CPU. If a
 full decode exhausts GPU memory in Auto, the same audio is retried on CPU and
 the candidate becomes active only after successful transcription.
+Auto Detect reuses the first encoder output when detection and decoding
+share the same window. Uncertain short clips keep the original detector.
+
+When the selected model is Starter English, the sidecar opens two quantized
+ONNX graphs from `starter-english/` beside the executable. The CPU worker
+limit is four. The decoder cache belongs to one window of one utterance.
+Clips longer than 24 seconds split at low-energy intervals. Each window
+goes through the speech check before recognition. Both engines can use
+the bundled Silero detector to recover faint speech. A fresh English
+profile with no cached Balanced model can use the starter offline. The
+model picker keeps previously registered custom names and paths.
 
 Each webview shares one serialized state stream and pauses it while hidden.
 The local bridge can wait up to 1.2 seconds for a newer state revision.
