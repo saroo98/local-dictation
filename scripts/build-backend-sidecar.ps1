@@ -1,10 +1,36 @@
-param([switch]$CpuOnly)
+param([switch]$CpuOnly, [switch]$SkipBackend)
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Split-Path -Parent $ScriptDir
+$CudaDir = Join-Path $RepoRoot "build\cuda"
+
+# Use only the pinned wheels' files, even in an environment with older CUDA packages.
+$CudaLibraries = @(
+    'cublas\bin\cublas64_12.dll'
+    'cublas\bin\cublasLt64_12.dll'
+    'cublas\bin\nvblas64_12.dll'
+    'cuda_nvrtc\bin\nvrtc64_120_0.dll'
+    'cuda_nvrtc\bin\nvrtc64_120_0.alt.dll'
+    'cuda_nvrtc\bin\nvrtc-builtins64_129.dll'
+    'cuda_runtime\bin\cudart64_12.dll'
+)
+if ($CpuOnly) { $CudaLibraries = @() }
+
+function Assert-StagedCudaLibraries {
+    $Expected = @($CudaLibraries | ForEach-Object { Split-Path -Leaf $_ })
+    $Staged = @(Get-ChildItem -LiteralPath $CudaDir -File -Force -Recurse -Name)
+    if (Compare-Object -ReferenceObject $Expected -DifferenceObject $Staged) {
+        throw "Staged CUDA libraries do not match the requested build. Rebuild without -SkipBackend."
+    }
+}
+
+if ($SkipBackend) {
+    Assert-StagedCudaLibraries
+    return
+}
 
 $Python = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 if (-not (Test-Path -LiteralPath $Python)) {
@@ -48,7 +74,6 @@ $BuiltExe = Join-Path $BuiltDir "local-dictation-backend.exe"
 $BuiltRuntime = Join-Path $BuiltDir "_internal"
 $SidecarExe = Join-Path $BinaryDir "local-dictation-backend-$TargetTriple.exe"
 $SidecarRuntime = Join-Path $BinaryDir "_internal"
-$CudaDir = Join-Path $RepoRoot "build\cuda"
 
 $PythonBits = (& $Python -c "import struct; print(struct.calcsize('P') * 8)").Trim()
 if ($LASTEXITCODE -ne 0 -or $PythonBits -ne "64" -or $TargetTriple -ne "x86_64-pc-windows-msvc") {
@@ -62,18 +87,20 @@ $ResolvedRepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 if (-not $ResolvedCudaDir.StartsWith($ResolvedRepoRoot + "\", [StringComparison]::OrdinalIgnoreCase)) {
     throw "CUDA staging directory must stay inside the repository."
 }
-Get-ChildItem -LiteralPath $ResolvedCudaDir -File -Filter '*.dll' | Remove-Item -Force
+Get-ChildItem -LiteralPath $ResolvedCudaDir -File -Filter '*.dll' -Force | Remove-Item -Force
 if (-not $CpuOnly) {
     $NvidiaDir = (& $Python -c "import site,pathlib; paths=[pathlib.Path(p)/'nvidia' for p in site.getsitepackages()]; print(next((str(p) for p in paths if p.is_dir()),''))").Trim()
     if (-not $NvidiaDir) { throw "CUDA libraries missing. Install backend\requirements-cuda.txt or build with -CpuOnly." }
-    $CudaDlls = @(Get-ChildItem -LiteralPath $NvidiaDir -Recurse -File -Filter '*.dll')
-    foreach ($RequiredDll in @('cublas64_12.dll','cublasLt64_12.dll','cudnn64_9.dll','cudart64_12.dll')) {
-        if ($RequiredDll -notin $CudaDlls.Name) { throw "Required CUDA library missing: $RequiredDll" }
-    }
+    $CudaDlls = @(foreach ($Library in $CudaLibraries) {
+        $Path = Join-Path $NvidiaDir $Library
+        if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Required CUDA library missing: $Library" }
+        Get-Item -LiteralPath $Path
+    })
     foreach ($CudaDll in $CudaDlls) { Copy-Item -LiteralPath $CudaDll.FullName -Destination $ResolvedCudaDir -Force }
     $CudaBytes = ($CudaDlls | Measure-Object -Property Length -Sum).Sum
     Write-Host "Staged $($CudaDlls.Count) CUDA DLLs: $CudaBytes bytes (installed resources, not repeated startup extraction)."
 }
+Assert-StagedCudaLibraries
 
 if (-not (Test-Path -LiteralPath $Source)) {
     throw "Backend source not found: $Source"

@@ -1,2 +1,4 @@
 # Optional CUDA 12 libraries for Windows x64. CPU inference needs none of these.
+# CTranslate2 4.9.3 for Windows uses native CUDA Conv1D. cuDNN is optional.
+# https://github.com/OpenNMT/CTranslate2/blob/v4.9.3/CMakeLists.txt#L615-L626
 -r requirements-cuda-lock.txt
