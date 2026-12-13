@@ -4,7 +4,7 @@ import type { ModelInfo } from '@/bridge/types'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { isBundledStarter } from '@/lib/models'
+import { localModelTier } from '@/lib/models'
 
 interface ModelCardProps {
   model: ModelInfo
@@ -16,7 +16,7 @@ interface ModelCardProps {
 
 export function ModelCard({ model, onDownload, onCopyPath, onOpenFolder, disabled = false }: ModelCardProps) {
   const local = model.source_type === 'local'
-  const bundled = isBundledStarter(model)
+  const localTier = localModelTier(model)
   const downloading = model.download_status === 'downloading'
   const downloadFailed = model.download_status === 'error'
   const downloadLabel = model.available ? 'Installed' : downloading ? 'Downloading...' : 'Download'
@@ -45,13 +45,17 @@ export function ModelCard({ model, onDownload, onCopyPath, onOpenFolder, disable
           {local && !model.available ? 'Reconnect the drive or restore the missing model files, then check folders again.' : model.description}
         </p>
         {downloadFailed ? <p className="text-sm text-destructive">{model.download_error || 'Download failed.'}</p> : null}
-        {bundled ? (
-          <p className="mt-auto text-sm">In Settings, choose Starter English, set Input Language to English (US) and set Device to Auto or CPU.</p>
+        {localTier ? (
+          <p className="mt-auto text-sm">
+            {localTier === 'Turbo Q5'
+              ? 'Auto always uses the NVIDIA GPU. CPU fallback is unavailable.'
+              : 'In Settings, choose Starter English, set Input Language to English (US) and set Device to Auto or CPU.'}
+          </p>
         ) : <div className="wrap-anywhere rounded-xl bg-secondary/60 p-3 text-xs text-muted-foreground">
           {model.repo_id && <p className="mb-1 font-medium text-foreground">{model.repo_id}</p>}
           <p>{model.cache_dir}</p>
         </div>}
-        {!bundled && <div className="mt-auto flex flex-wrap gap-2">
+        {!localTier && <div className="mt-auto flex flex-wrap gap-2">
           {!local && (
             <Button type="button" variant="outline" size="sm" disabled={disabled || model.available || downloading} onClick={() => onDownload(model.tier)}>
               <Download className="h-3.5 w-3.5" /> {downloadLabel}
