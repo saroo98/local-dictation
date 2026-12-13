@@ -5145,31 +5145,58 @@ def initialize_resources(initial_recording: bool = False) -> None:
         loading = True
         operation_error = ""
     try:
-        if model is None:
+        if shutting_down:
+            return
+        sd = None
+        if model is None and audio_stream is None and settings.model_is_available_locally(
+            SETTINGS["model"], custom_models=SETTINGS.get("custom_models")
+        ):
+            # Overlap PortAudio initialization only. Opening the device waits for model warmup.
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                try:
+                    pending = pool.submit(load_model)
+                except RuntimeError:
+                    model = load_model()
+                else:
+                    try:
+                        import sounddevice as sd
+                    finally:
+                        # Keep a working model if only the audio driver needs retrying.
+                        model = pending.result()
+        elif model is None:
             model = load_model()
-        if not microphone_active():
+        if not shutting_down and not microphone_active():
             if audio_stream is not None:
                 stale, audio_stream = audio_stream, None
                 try:
                     stale.close()
                 except Exception as exc:
                     log_exception("Inactive microphone cleanup failed", exc)
-            import sounddevice as sd
+            if sd is None:
+                import sounddevice as sd
+            if shutting_down:
+                return
 
             stream = sd.InputStream(
                 samplerate=config.SAMPLE_RATE, channels=config.CHANNELS,
                 dtype="float32", callback=audio_callback,
             )
             try:
+                if shutting_down:
+                    return
                 stream.start()
-            except Exception:
-                stream.close()
-                raise
-            if shutting_down:
-                stream.stop()
-                stream.close()
-                return
-            audio_stream = stream
+                if shutting_down:
+                    stream.stop()
+                    return
+                audio_stream = stream
+            finally:
+                if audio_stream is not stream:
+                    try:
+                        stream.close()
+                    except Exception as exc:
+                        log_exception("Microphone cleanup failed", exc)
     except Exception as exc:
         log_exception("Resource initialization failed", exc)
         with state_lock:
@@ -5179,7 +5206,7 @@ def initialize_resources(initial_recording: bool = False) -> None:
         with state_lock:
             loading = False
         notify_state_changed()
-        if initial_recording and model is not None and microphone_active() and not shutting_down and root is not None:
+        if initial_recording and not shutting_down and model is not None and microphone_active() and root is not None:
             root.after(0, lambda: start_recording(source='startup'))
 
 
