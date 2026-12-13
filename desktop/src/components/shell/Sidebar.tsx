@@ -1,4 +1,5 @@
 import type { useAppNavigation } from '@/app/useAppNavigation'
+import { isTauriRuntime } from '@/bridge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/cn'
 
@@ -44,7 +45,11 @@ export function Sidebar({ navigation }: SidebarProps) {
 
       <div className="mt-auto rounded-xl border border-border/70 bg-background/70 p-3 text-xs text-muted-foreground">
         <p className="font-medium text-foreground">Local Dictation</p>
-        <p className="mt-1 leading-5">Offline speech recognition. Browser preview uses simulated data.</p>
+        <p className="mt-1 leading-5">
+          {isTauriRuntime()
+            ? 'Right-click the bubble for recent transcripts. Use the tray menu to quit.'
+            : 'Offline speech recognition. Browser preview uses simulated data.'}
+        </p>
       </div>
     </aside>
   )
