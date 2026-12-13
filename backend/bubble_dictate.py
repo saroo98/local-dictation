@@ -99,6 +99,7 @@ import icons
 import settings
 import persistence
 from starter import StarterEnglish
+from turbo import Turbo
 import numpy as np
 import pyautogui
 import pyperclip
@@ -186,7 +187,7 @@ left_button_down = False
 long_press_quit_triggered = False
 
 active_device = "unknown"
-model: Optional[WhisperModel | StarterEnglish] = None
+model: Optional[WhisperModel | StarterEnglish | Turbo] = None
 control_stop_event: Optional[threading.Event] = None
 history_panel: Optional[tk.Toplevel] = None
 quick_history_popover: Optional[tk.Toplevel] = None
@@ -1074,6 +1075,11 @@ def control_models_data(args: dict) -> List[dict]:
     return models
 
 
+def model_ready() -> bool:
+    current = model
+    return current is not None and (not isinstance(current, Turbo) or current.alive())
+
+
 def microphone_active() -> bool:
     stream = audio_stream
     try:
@@ -1103,11 +1109,12 @@ def control_state_data(*, include_transcript: bool = True, after_revision: int |
         last_was_empty = no_speech
         transcript = latest_transcript if include_transcript else None
         is_loading = loading
-        ready = is_recording or (not is_loading and model is not None and microphone_active())
+        ready = is_recording or (not is_loading and model_ready() and microphone_active())
         error = " ".join(filter(None, (operation_error, history_write_error)))
         error = error or persistence.read_errors.get(config.SETTINGS_FILE, "") or persistence.read_errors.get(config.TRANSCRIPT_HISTORY_FILE, "")
         if not ready and not is_loading and model is not None and not error:
-            error = "Microphone unavailable. Check the input device and retry recording resources."
+            error = ("Microphone unavailable. Check the input device and retry recording resources."
+                     if model_ready() else "Turbo Q5 stopped. Retry recording resources or select another model.")
 
     return {
         "state_revision": revision,
@@ -1221,7 +1228,7 @@ def control_set_settings(args: dict) -> dict:
                 mode == active_device or (mode == 'auto' and (active_device == 'cuda' or isinstance(model, StarterEnglish)))
             )
         )
-        reload_needed = model_changed or device_changed or (model is None and 'model' in requested)
+        reload_needed = model_changed or device_changed or ('model' in requested and not model_ready())
         if cleaned['model'] != previous['model'] and not settings.model_is_available_locally(cleaned['model'], custom_models=cleaned.get('custom_models')):
             raise ValueError(f"Model is not installed locally: {cleaned['model']}")
         with state_lock:
@@ -1290,7 +1297,7 @@ def control_schedule_recording_action(command: str) -> dict:
         with state_lock:
             if loading:
                 raise ValueError("Resources are loading. Please wait.")
-            if not recording and command != "stop-recording" and (model is None or not microphone_active()):
+            if not recording and command != "stop-recording" and (not model_ready() or not microphone_active()):
                 raise ValueError(operation_error or "Model or microphone is unavailable. Retry initialization.")
             if command == "start-recording":
                 if transcribing:
@@ -1373,6 +1380,8 @@ def control_download_model(args: dict) -> dict:
         raise ValueError("Unknown model choice.")
     if settings.is_starter_model(choice, SETTINGS.get("custom_models")):
         raise ValueError("Starter English is included with the app.")
+    if settings.is_turbo_model(choice, SETTINGS.get("custom_models")):
+        raise ValueError("Turbo Q5 is a separately installed local add-on.")
 
     with model_download_status_lock:
         if model_download_status.get(choice, {}).get('status') == 'downloading':
@@ -1403,7 +1412,7 @@ def control_download_model(args: dict) -> dict:
 
 def model_path_for_choice(choice: str, *, for_open: bool = False) -> str:
     custom = SETTINGS.get("custom_models")
-    if settings.is_starter_model(choice, custom):
+    if settings.is_starter_model(choice, custom) or settings.is_turbo_model(choice, custom):
         return str(settings.local_model_path(choice, custom))
     source = settings.custom_model_source(choice, custom)
     if source and not settings.is_hugging_face_repo_id(source):
@@ -1837,6 +1846,15 @@ def memory_exhausted(exc: Exception) -> bool:
 
 def build_model(values: dict) -> tuple:
     settings.validate_model_language(values)
+    if settings.is_turbo_model(values.get("model"), values.get("custom_models")):
+        candidate = Turbo()
+        # Check the GPU kernels before committing a model switch.
+        try:
+            candidate.transcribe(np.zeros(config.SAMPLE_RATE // 4, dtype=np.float32), "en", warmup=True)
+        except Exception:
+            candidate.close()
+            raise
+        return candidate, "cuda"
     if settings.is_starter_model(values.get("model"), values.get("custom_models")):
         path = settings.local_model_path(values["model"], values.get("custom_models"))
         return StarterEnglish(path, threads=min(4, os.cpu_count() or 1)), "cpu"
@@ -1874,7 +1892,7 @@ def build_model(values: dict) -> tuple:
     return loaded_model, 'cpu'
 
 
-def load_model() -> WhisperModel | StarterEnglish:
+def load_model() -> WhisperModel | StarterEnglish | Turbo:
     global active_device
     loaded_model, device = build_model(dict(SETTINGS))
     active_device = device
@@ -2126,6 +2144,15 @@ def transcribe_audio(audio: np.ndarray) -> str:
         log("Audio too quiet; ignoring.")
         return ""
 
+    if isinstance(current, Turbo):
+        try:
+            return current.transcribe(audio, effective_language())
+        except RuntimeError:
+            with state_lock:
+                if model is current:
+                    model, active_device = None, "unknown"
+            raise
+
     try:
         return decode_transcript(current, audio)
     except (RuntimeError, MemoryError) as exc:
@@ -2218,7 +2245,7 @@ def start_recording(source: str = "unknown") -> bool:
     with state_lock:
         if recording or transcribing or loading or shutting_down:
             return False
-        if model is None or not microphone_active():
+        if not model_ready() or not microphone_active():
             operation_error = operation_error or "Recording is unavailable. Check the model and microphone, then retry initialization."
             return False
 
@@ -5313,7 +5340,7 @@ def initialize_resources(initial_recording: bool = False) -> None:
         if shutting_down:
             return
         sd = None
-        if model is None and audio_stream is None and settings.model_is_available_locally(
+        if not model_ready() and audio_stream is None and settings.model_is_available_locally(
             SETTINGS["model"], custom_models=SETTINGS.get("custom_models")
         ):
             # Overlap PortAudio initialization only. Opening the device waits for model warmup.
@@ -5330,7 +5357,7 @@ def initialize_resources(initial_recording: bool = False) -> None:
                     finally:
                         # Keep a working model if only the audio driver needs retrying.
                         model = pending.result()
-        elif model is None:
+        elif not model_ready():
             model = load_model()
         if not shutting_down and not microphone_active():
             if audio_stream is not None:
@@ -5371,7 +5398,7 @@ def initialize_resources(initial_recording: bool = False) -> None:
         with state_lock:
             loading = False
         notify_state_changed()
-        if initial_recording and not shutting_down and model is not None and microphone_active() and root is not None:
+        if initial_recording and not shutting_down and model_ready() and microphone_active() and root is not None:
             root.after(0, lambda: start_recording(source='startup'))
 
 

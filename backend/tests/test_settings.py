@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import settings
+import turbo
 
 
 class FakeEntry:
@@ -44,6 +45,7 @@ class MappingTests(unittest.TestCase):
         # These expectations cover the ordinary, unbundled catalog.
         empty = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(settings, "starter_model_dir", return_value=empty))
+        self.enterContext(patch.object(turbo, "available", return_value=False))
 
     def test_language_codes(self):
         self.assertEqual(settings.language_to_whisper_code("English (US)"), "en")
@@ -245,6 +247,7 @@ class MappingTests(unittest.TestCase):
 
 class StarterModelTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(turbo, "available", return_value=False))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.profile = self.root / "settings.json"
         self.folder = self.root / "build" / "starter-english"
@@ -382,6 +385,72 @@ class StarterModelTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "multilingual"):
                     settings.validate_model_language(values)
             settings.validate_model_language({**values, "model": "Compact Multilingual"})
+
+
+class TurboModelTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.profile = root / "settings.json"
+        self.pack = root / "pack"
+        self.pack.mkdir()
+        self.enterContext(patch.object(settings, "starter_model_dir", return_value=root / "absent"))
+        self.enterContext(patch.object(settings.config, "MODEL_DOWNLOAD_ROOT", root / "cache"))
+        self.enterContext(patch.object(turbo, "pack_dir", return_value=self.pack))
+        self.installed = self.enterContext(patch.object(turbo, "available", return_value=True))
+
+    def test_installed_turbo_is_optional_and_ranked_with_the_bundled_starter(self):
+        self.assertEqual(settings.load_settings(self.profile)["model"], "Balanced")
+        self.assertEqual(settings.model_choices(order="Speed")[0], "Turbo Q5")
+        accuracy = settings.model_choices(order="Accuracy")
+        self.assertEqual(accuracy[accuracy.index("Balanced") + 1], "Turbo Q5")
+        with patch.object(settings, "_starter_metadata", return_value={"revision": "abc"}):
+            self.assertEqual(settings.model_choices(order="Speed")[:2], ["Starter English", "Turbo Q5"])
+            self.assertEqual(settings.load_settings(self.profile)["model"], "Starter English")
+
+    def test_metadata_includes_the_entire_local_pack_without_a_download(self):
+        (self.pack / "weights").write_bytes(b"x" * 1024)
+        (self.pack / "runtime").mkdir()
+        (self.pack / "runtime" / "file").write_bytes(b"abc")
+        self.assertEqual(settings.local_model_path("Turbo Q5"), self.pack)
+        self.assertEqual(settings.model_tier_to_repo("Turbo Q5"), "")
+        details = settings.model_tier_details("Turbo Q5")
+        self.assertEqual(details["model_name"], "Whisper large-v3-turbo Q5")
+        self.assertEqual(details["description"], "Offline multilingual Whisper Turbo for NVIDIA GPUs. Choose Auto or CUDA.")
+        self.assertEqual(details["source_type"], "local")
+        self.assertEqual(details["repo_id"], "")
+        self.assertFalse(details["custom"])
+        self.assertTrue(details["available"])
+        self.assertEqual(details["cache_dir"], str(self.pack))
+        self.assertEqual(details["size_bytes"], 1027)
+
+    def test_missing_pack_is_hidden_but_an_existing_selection_is_preserved(self):
+        settings.save_settings({"model": "Turbo Q5"}, self.profile)
+        self.installed.return_value = False
+        self.assertNotIn("Turbo Q5", settings.model_choices())
+        self.assertEqual(settings.load_settings(self.profile)["model"], "Turbo Q5")
+        self.assertFalse(settings.model_tier_details("Turbo Q5")["available"])
+        with self.assertRaisesRegex(ValueError, "Turbo Q5"):
+            settings.local_model_path("Turbo Q5")
+
+    def test_all_languages_are_supported_but_cpu_is_not(self):
+        for language in settings.LANGUAGE_CHOICES:
+            values = {"model": "Turbo Q5", "language": language}
+            for mode in ("auto", "cuda"):
+                settings.validate_model_language({**values, "device_mode": mode})
+            with self.assertRaisesRegex(ValueError, "Auto or CUDA"):
+                settings.validate_model_language({**values, "device_mode": "cpu"})
+
+    def test_legacy_custom_model_keeps_its_own_source_and_device_options(self):
+        custom = [{"name": "Turbo Q5", "source": "org/model"}]
+        values = {"model": "Turbo Q5", "custom_models": custom, "device_mode": "cpu"}
+        self.profile.write_text(json.dumps(values), encoding="utf-8")
+        loaded = settings.load_settings(self.profile)
+        self.assertEqual(loaded["custom_models"], custom)
+        self.assertFalse(settings.is_turbo_model(loaded["model"], custom))
+        self.assertEqual(settings.model_choices(custom).count("Turbo Q5"), 1)
+        self.assertEqual(settings.model_tier_to_repo(loaded["model"], custom), "org/model")
+        settings.validate_model_language(loaded)
+        self.assertEqual(settings.normalize_custom_models(custom), [])
 
 
 class RoundTripTests(unittest.TestCase):
