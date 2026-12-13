@@ -26,6 +26,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }))
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({
+    label: 'main',
     onMoved: movedMock,
     startDragging: vi.fn(async () => undefined),
     listen: vi.fn(async (name: string, callback: (event: { payload: unknown }) => void) => {
@@ -97,6 +98,15 @@ describe('native frontend contracts with controlled native calls', () => {
     expect(JSON.parse(invokeMock.mock.calls.at(-1)![1].request)).toEqual({ cmd: 'retry-resources', args: {} })
   })
 
+  it('notifies other webviews by label alone, skipping position-only saves', async () => {
+    const bridge = createPythonBridge()
+    invokeMock.mockResolvedValue(JSON.stringify({ ok: true, data: await createMockBridge().getSettings() }))
+    await bridge.saveSettings({ bubble_position: [100, 200] })
+    expect(emitMock).not.toHaveBeenCalled()
+    await bridge.saveSettings({ language: 'Persian' })
+    expect(emitMock).toHaveBeenCalledExactlyOnceWith('local-dictation:state-changed', 'main')
+  })
+
   it('restores the bubble after backend readiness and retries failed settings reads', async () => {
     vi.useFakeTimers()
     const settings = { ...(await createMockBridge().getSettings()), bubble_position: [1500, 80] as [number, number] }
@@ -126,13 +136,38 @@ describe('native frontend contracts with controlled native calls', () => {
     expect(read).not.toHaveBeenCalled()
   })
 
-  it('refreshes persistent quick history when placement signals a new show', async () => {
+  it('repositions the popover during a drag without rereading history until the next show', async () => {
     const getHistory = vi.fn().mockResolvedValueOnce([{ text: 'Old entry', created_at: null }]).mockResolvedValue([{ text: 'New entry', created_at: null }])
     render(<BridgeContext.Provider value={{ ...createMockBridge(), getHistory }}><QuickHistoryPopoverSurface /></BridgeContext.Provider>)
     expect(await screen.findByText('Old entry')).toBeInTheDocument()
-    await act(async () => { handlers.get('local-dictation:popover-placement')!({ payload: { tail_x: 200 } }) })
-    expect(await screen.findByText('New entry')).toBeInTheDocument()
+    await act(async () => {
+      for (let x = 100; x <= 200; x++) {
+        handlers.get('local-dictation:popover-placement')!({ payload: { tail_x: x, tail_on_top: true } })
+      }
+    })
+    expect(getHistory).toHaveBeenCalledOnce()
+    expect(document.querySelector('section')).toHaveClass('top-3')
+    await act(async () => { handlers.get('local-dictation:window-visibility')!({ payload: false }) })
     expect(screen.queryByText('Old entry')).not.toBeInTheDocument()
+    await act(async () => { handlers.get('local-dictation:window-visibility')!({ payload: true }) })
+    expect(await screen.findByText('New entry')).toBeInTheDocument()
+    expect(getHistory).toHaveBeenCalledTimes(2)
+  })
+
+  it('removes cleared transcripts while a new revision loads and if that read fails', async () => {
+    const bridge = createMockBridge()
+    let fail!: (error: Error) => void
+    vi.spyOn(bridge, 'getHistory').mockResolvedValueOnce([{ text: 'Cleared entry', created_at: null }])
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    render(<BridgeContext.Provider value={bridge}><QuickHistoryPopoverSurface /></BridgeContext.Provider>)
+    expect(await screen.findByText('Cleared entry')).toBeInTheDocument()
+    await act(() => bridge.clearHistory())
+    expect(screen.queryByRole('button', { name: 'Copy transcript' })).not.toBeInTheDocument()
+    await act(async () => { fail(new Error('Transient read failure')) })
+    expect(screen.getByRole('alert')).toHaveTextContent('Transient read failure')
+    expect(screen.queryByText('Cleared entry')).not.toBeInTheDocument()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('No recent transcripts yet')).toBeInTheDocument()
   })
 
   it('retains the newest bubble position after a busy settings rejection', async () => {

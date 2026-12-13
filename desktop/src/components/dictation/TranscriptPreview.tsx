@@ -16,7 +16,7 @@ export function TranscriptPreview({ text, onOpenHistory }: { text: string; onOpe
         <CardDescription>Your latest completed transcript.</CardDescription>
       </CardHeader>
       <CardContent>
-        <p className="min-h-20 rounded-xl border border-border/70 bg-background p-4 text-sm leading-6 text-foreground">
+        <p dir="auto" className="min-h-20 whitespace-pre-wrap wrap-anywhere rounded-xl border border-border/70 bg-background p-4 text-sm leading-6 text-foreground">
           {text || 'Start and stop recording to create a transcript.'}
         </p>
         <div className="mt-4 flex gap-2">

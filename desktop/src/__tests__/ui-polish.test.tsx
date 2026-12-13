@@ -56,7 +56,7 @@ function createBridge(overrides: Partial<Bridge> = {}): Bridge {
     copyModelPath: vi.fn(async () => undefined),
     addCustomModel: vi.fn(async () => undefined),
     getState: vi.fn(async () => idleState),
-    onState: vi.fn(() => () => {}),
+    onState: vi.fn((listener: (state: AppState) => void) => { listener(idleState); return () => {} }),
     startRecording: vi.fn(async () => undefined),
     stopRecording: vi.fn(async () => undefined),
     toggleRecording: vi.fn(async () => undefined),

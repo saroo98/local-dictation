@@ -38,7 +38,6 @@ export function FloatingBubbleSurface() {
   const actionPending = useRef(false)
   const pointerStart = useRef<{ x: number; y: number } | null>(null)
   const dragStarted = useRef(false)
-  const suppressNextClick = useRef(false)
   const runtimeState = useRef(state)
   const status = state?.connected === false ? 'error' : state?.loading ? 'transcribing' : state?.status ?? 'idle'
   const recordingDisabled = pending || !state || Boolean(state.loading || state.transcribing) || state.recording_ready === false || state.connected === false
@@ -51,37 +50,45 @@ export function FloatingBubbleSurface() {
     let latestPosition: TauriWindowPosition | null = null
     let writing = false
     let saveTimer: number | undefined
+    let retryDelay = 1000
 
     function schedule(delay: number) {
       if (saveTimer !== undefined) window.clearTimeout(saveTimer)
       saveTimer = window.setTimeout(() => { saveTimer = undefined; void savePosition() }, delay)
     }
 
+    function retry() {
+      schedule(retryDelay)
+      retryDelay = Math.min(retryDelay * 2, 15000)
+    }
+
     async function savePosition() {
       if (cancelled || writing || !latestPosition) return
       const current = runtimeState.current
-      if (current?.connected === false || current?.loading || current?.settings_error) {
-        schedule(1000)
+      if (!current || current.connected === false || current.loading || current.settings_error) {
+        retry()
         return
       }
       const position = latestPosition
       writing = true
-      let failed = false
       try {
         await bridge.saveSettings({ bubble_position: position })
         if (latestPosition === position) latestPosition = null
       } catch {
         // Retain the latest move until a busy or disconnected backend recovers.
-        failed = true
       } finally {
         writing = false
-        if (!cancelled && latestPosition) schedule(failed ? 1000 : 350)
+        if (!cancelled && latestPosition) {
+          if (latestPosition === position) retry()
+          else schedule(350)
+        }
       }
     }
 
     void watchCurrentWindowMoved((position: TauriWindowPosition) => {
       if (cancelled) return
       latestPosition = position
+      retryDelay = 1000
       schedule(350)
     }).then((nextUnlisten) => {
       if (cancelled) {
@@ -98,10 +105,10 @@ export function FloatingBubbleSurface() {
     }
   }, [bridge])
 
-  async function toggleRecording() {
+  async function changeRecording() {
     if (actionPending.current) return
     if (recordingDisabled) {
-      if (state?.connected === false || state?.recording_ready === false) {
+      if (state?.connected === false || (state?.recording_ready === false && !state.loading && !state.transcribing)) {
         await showMainWindow('help').catch(() => undefined)
       }
       return
@@ -109,9 +116,12 @@ export function FloatingBubbleSurface() {
     actionPending.current = true
     setPending(true)
     try {
-      await bridge.toggleRecording()
-      await bridge.getState()
+      if (state?.recording) await bridge.stopRecording()
+      else await bridge.startRecording()
     } catch {
+      // A shortcut can already have made this change since the last poll.
+      const current = await bridge.getState().catch(() => null)
+      if (current && (current.recording !== state?.recording || current.loading || current.transcribing)) return
       await showMainWindow('help').catch(() => toast.error('Could not open recovery controls'))
     } finally { actionPending.current = false; setPending(false) }
   }
@@ -125,9 +135,11 @@ export function FloatingBubbleSurface() {
     }
   }
 
-  async function beginDrag(event: PointerEvent<HTMLButtonElement>) {
+  function beginDrag(event: PointerEvent<HTMLButtonElement>) {
     if (event.button !== 0) return
+    event.currentTarget.setPointerCapture(event.pointerId)
     pointerStart.current = { x: event.clientX, y: event.clientY }
+    // Native dragging can consume pointer-up and click. Each new press starts fresh.
     dragStarted.current = false
   }
 
@@ -138,30 +150,26 @@ export function FloatingBubbleSurface() {
     if (Math.hypot(deltaX, deltaY) < 5) return
 
     dragStarted.current = true
-    suppressNextClick.current = true
+    pointerStart.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
     try {
       await startBubbleDrag()
     } catch {
-      suppressNextClick.current = false
+      toast.error('Could not move the bubble')
     }
   }
 
   function endDrag() {
     pointerStart.current = null
-    if (dragStarted.current) {
-      window.setTimeout(() => {
-        suppressNextClick.current = false
-      }, 150)
-    }
   }
 
   function handleClick(event: MouseEvent<HTMLButtonElement>) {
-    if (suppressNextClick.current) {
+    if (dragStarted.current) {
       event.preventDefault()
-      suppressNextClick.current = false
+      dragStarted.current = false
       return
     }
-    void toggleRecording()
+    void changeRecording()
   }
 
   return (
@@ -169,10 +177,11 @@ export function FloatingBubbleSurface() {
       <button
         type="button"
         aria-label="Toggle recording"
+        aria-pressed={Boolean(state?.recording)}
         aria-disabled={recordingDisabled}
         aria-busy={pending || Boolean(state?.loading || state?.transcribing)}
         title={state?.connection_error || state?.error || (state?.loading ? 'Loading recording resources' : state?.transcribing ? 'Transcribing' : state?.recording ? 'Stop recording' : 'Start recording. Right-click for history.')}
-        onPointerDown={(event) => void beginDrag(event)}
+        onPointerDown={beginDrag}
         onPointerMove={(event) => void maybeDrag(event)}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}

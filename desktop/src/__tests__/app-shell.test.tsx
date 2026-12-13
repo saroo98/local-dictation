@@ -8,7 +8,7 @@ describe('app shell', () => {
   it('renders all six pages and navigates between them', async () => {
     const user = userEvent.setup()
     render(<App />)
-    const nav = within(screen.getByRole('navigation', { name: 'Main navigation' }))
+    const nav = within(await screen.findByRole('navigation', { name: 'Main navigation' }))
 
     for (const name of ['Recording', 'History', 'Models', 'Settings', 'Exports', 'Help/About']) {
       expect(nav.getByRole('button', { name })).toBeInTheDocument()

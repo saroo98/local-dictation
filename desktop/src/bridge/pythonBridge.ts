@@ -1,5 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
-import { watchCurrentWindowVisibility } from '@/tauri/windowControls'
+import { emit, listen } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { observeWindowVisibility } from '@/tauri/windowControls'
 
 import type {
   AppState,
@@ -21,6 +23,7 @@ interface BridgeResponse<T> {
 }
 
 const localBridgeUnavailableMessage = 'Local Dictation is not running. Start or retry the backend in Help/About.'
+const stateChanged = 'local-dictation:state-changed'
 const incompatibleLocalBridgeMessage =
   'Local Dictation is running, but its bridge protocol is incompatible. Close the old Python app, then start the backend from this build.'
 
@@ -81,30 +84,38 @@ async function callTauri<T>(command: string): Promise<T> {
 }
 
 export function createPythonBridge(): Bridge {
+  const label = isTauri() ? getCurrentWindow().label : undefined
+  const stateArgs = label === 'bubble' || label === 'quick-popover' ? { include_transcript: false } : {}
   const listeners = new Set<(state: AppState) => void>()
   let lastState: AppState | undefined
-  let previous = ''
-  let inFlight: Promise<AppState> | undefined
+  let inFlight: { version: number; promise: Promise<AppState> } | undefined
   let timer: number | undefined
-  let polling = false
-  let generation = 0
+  let polling: 'snapshot' | 'waiting' | undefined
+  let recordingRequest: { cmd: string; promise: Promise<void> } | undefined
   let stateVersion = 0
-  let nativeVisible: boolean | undefined
-  let visibilityVersion = 0
-  let unlistenVisibility: (() => void) | undefined
+  let visible = false
+  let stopPolling: (() => void) | undefined
 
   function publish(state: AppState) {
+    const previous = lastState
+    const keys = Object.keys(state) as (keyof AppState)[]
+    if (previous && Object.keys(previous).length === keys.length && keys.every((key) => previous[key] === state[key])) return
     lastState = state
-    const serialized = JSON.stringify(state)
-    if (serialized === previous) return
-    previous = serialized
     listeners.forEach((listener) => listener(state))
   }
 
-  function readState(): Promise<AppState> {
+  function currentRevision() {
+    const revision = lastState?.state_revision
+    return lastState?.connected && revision !== undefined && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined
+  }
+
+  function readState(afterRevision?: number) {
     if (inFlight) return inFlight
+    // A manual read or re-show invalidates the outstanding wait without blocking on its timeout.
+    if (afterRevision === undefined && polling === 'waiting') stateVersion += 1
     const version = stateVersion
-    inFlight = callPython<AppState>('get-state').then((next) => {
+    const args = afterRevision === undefined ? stateArgs : { ...stateArgs, after_revision: afterRevision }
+    const promise = callPython<AppState>('get-state', args).then((next) => {
       const state = { ...next, connected: true, connection_error: undefined }
       if (version === stateVersion) publish(state)
       return state
@@ -117,60 +128,84 @@ export function createPythonBridge(): Bridge {
         })
       }
       throw error
-    }).finally(() => { inFlight = undefined })
-    return inFlight
+    }).finally(() => { if (afterRevision === undefined) inFlight = undefined })
+    const request = { version, promise }
+    if (afterRevision === undefined) inFlight = request
+    return request
   }
 
-  function visible() {
-    return nativeVisible ?? !document.hidden
-  }
-
-  async function poll() {
-    if (polling || listeners.size === 0 || !visible()) return
-    polling = true
-    const currentGeneration = generation
-    const version = stateVersion
-    try { await readState() } catch { /* Connection failure is published separately. */ }
-    finally { polling = false }
-    if (currentGeneration !== generation) { refreshVisibleState(); return }
-    if (currentGeneration === generation && listeners.size > 0 && visible()) {
-      timer = window.setTimeout(() => { timer = undefined; void poll() }, version === stateVersion ? 750 : 0)
+  async function poll(waitForChange = false) {
+    if (polling || !visible) return
+    const revision = waitForChange && !inFlight ? currentRevision() : undefined
+    polling = revision === undefined ? 'snapshot' : 'waiting'
+    const { promise, version } = readState(revision)
+    try { await promise } catch { /* Connection failure is published separately. */ }
+    finally { polling = undefined }
+    if (visible) {
+      if (version !== stateVersion && revision === undefined) void poll()
+      else timer = window.setTimeout(() => { timer = undefined; void poll(true) }, currentRevision() === undefined ? 750 : 25)
     }
   }
 
   function refreshVisibleState() {
     if (timer !== undefined) window.clearTimeout(timer)
     timer = undefined
-    if (visible()) void poll()
+    if (visible && polling === 'waiting') void readState().promise.catch(() => undefined)
+    else void poll()
   }
 
-  function visibilityChanged() { refreshVisibleState() }
-
-  async function startPolling() {
-    const currentGeneration = generation
-    document.addEventListener('visibilitychange', visibilityChanged)
-    if (isTauri()) {
-      try {
-        const off = await watchCurrentWindowVisibility((visible) => {
-          visibilityVersion += 1
-          nativeVisible = visible
-          refreshVisibleState()
-        })
-        if (currentGeneration !== generation) { off(); return }
-        unlistenVisibility = off
-        const version = visibilityVersion
-        const initial = await callTauri<boolean>('current_window_visible')
-        if (currentGeneration !== generation || version !== visibilityVersion) return
-        if (typeof initial === 'boolean') nativeVisible = initial
-      } catch { /* DOM visibility still works if native visibility is unavailable. */ }
+  function startPolling() {
+    let cancelled = false
+    let unlisten: (() => void) | undefined
+    const off = observeWindowVisibility((next) => {
+      visible = next
+      if (!next) stateVersion += 1
+      refreshVisibleState()
+    })
+    if (label) {
+      void listen<string>(stateChanged, ({ payload }) => {
+        if (cancelled || !visible || payload === label || polling === 'waiting') return
+        stateVersion += 1
+        refreshVisibleState()
+      }).then((stop) => {
+        if (cancelled) stop()
+        else unlisten = stop
+      }).catch(() => undefined)
     }
-    if (currentGeneration === generation) refreshVisibleState()
+    return () => {
+      cancelled = true
+      visible = false
+      stateVersion += 1
+      if (timer !== undefined) window.clearTimeout(timer)
+      timer = undefined
+      off()
+      unlisten?.()
+    }
   }
 
-  async function action<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
-    stateVersion += 1
-    try { return await callPython<T>(cmd, args) }
-    finally { stateVersion += 1; refreshVisibleState() }
+  async function action<T>(cmd: string, args: Record<string, unknown> = {}, snapshot?: (response: T) => AppState | undefined): Promise<T> {
+    const version = ++stateVersion
+    let state: AppState | undefined
+    try {
+      const response = await callPython<T>(cmd, args)
+      if (version === stateVersion) state = snapshot?.(response)
+      if (label) void emit(stateChanged, label).catch(() => undefined)
+      return response
+    } finally {
+      stateVersion += 1
+      // Older backends can acknowledge a recording action before applying it.
+      if (state && typeof state.recording === 'boolean' && state.recording !== lastState?.recording) publish({ ...state, connected: true, connection_error: undefined })
+      else refreshVisibleState()
+    }
+  }
+
+  function recordingAction(cmd: string) {
+    if (recordingRequest?.cmd === cmd) return recordingRequest.promise
+    const promise = action<{ state?: AppState }>(cmd, {}, (response) => response?.state)
+      .then(() => undefined)
+      .finally(() => { if (recordingRequest?.promise === promise) recordingRequest = undefined })
+    recordingRequest = { cmd, promise }
+    return promise
   }
 
   return {
@@ -178,6 +213,9 @@ export function createPythonBridge(): Bridge {
       return callPython<Settings>('get-settings')
     },
     saveSettings(settings, options) {
+      if (!options?.recover && settings.bubble_position && Object.keys(settings).length === 1) {
+        return callPython<Settings>('set-settings', { settings })
+      }
       return action<Settings>('set-settings', { settings, ...(options?.recover ? { recover: true } : {}) })
     },
     pickExportFolder() {
@@ -209,35 +247,35 @@ export function createPythonBridge(): Bridge {
     },
     async getState() {
       for (;;) {
-        const version = stateVersion
-        const next = await readState()
-        if (version === stateVersion) return next
+        const { version, promise } = readState()
+        try {
+          const next = await promise
+          if (version === stateVersion) return next
+        } catch (error) {
+          if (version === stateVersion) throw error
+        }
       }
     },
     onState(callback) {
       listeners.add(callback)
       if (lastState) callback(lastState)
-      if (listeners.size === 1) { generation += 1; void startPolling() }
+      if (listeners.size === 1) stopPolling = startPolling()
       return () => {
         listeners.delete(callback)
         if (listeners.size === 0) {
-          generation += 1
-          if (timer !== undefined) window.clearTimeout(timer)
-          timer = undefined
-          unlistenVisibility?.()
-          unlistenVisibility = undefined
-          document.removeEventListener('visibilitychange', visibilityChanged)
+          stopPolling?.()
+          stopPolling = undefined
         }
       }
     },
     startRecording() {
-      return action<{ accepted: boolean }>('start-recording').then(() => undefined)
+      return recordingAction('start-recording')
     },
     stopRecording() {
-      return action<{ accepted: boolean }>('stop-recording').then(() => undefined)
+      return recordingAction('stop-recording')
     },
     toggleRecording() {
-      return action<{ accepted: boolean }>('toggle-recording').then(() => undefined)
+      return recordingAction('toggle-recording')
     },
     retryResources() {
       return action<{ accepted: boolean }>('retry-resources').then(() => undefined)

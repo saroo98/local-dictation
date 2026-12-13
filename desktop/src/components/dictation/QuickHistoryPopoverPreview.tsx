@@ -11,18 +11,18 @@ export function QuickHistoryPopoverPreview({ entries }: { entries: HistoryEntry[
   return (
     <div className="relative w-[390px] rounded-2xl border border-border bg-popover p-4 pb-3 text-popover-foreground shadow-[0_18px_44px_-28px_rgba(15,23,42,0.55)]">
       <div className="flex flex-col gap-2.5">
-        {entries.slice(0, 3).map((entry) => (
-          <div key={`${entry.created_at}-${entry.text}`} className="grid grid-cols-[1fr_34px] gap-3 border-b border-border/70 pb-2.5 last:border-b">
+        {entries.slice(0, 3).map((entry, index) => (
+          <div key={`${entry.created_at}-${index}`} className="grid grid-cols-[1fr_34px] gap-3 border-b border-border/70 pb-2.5 last:border-b">
             <div className="min-w-0">
               <p className="text-xs text-muted-foreground">{formatTime(entry.created_at)}</p>
-              <p className="mt-0.5 line-clamp-2 text-[13px] leading-5">{truncateText(entry.text, 98)}</p>
+              <p dir="auto" className="mt-0.5 line-clamp-2 wrap-anywhere text-[13px] leading-5">{truncateText(entry.text, 98)}</p>
             </div>
             <Button
               type="button"
               aria-label="Copy transcript"
               size="icon"
               variant="outline"
-              className="size-8 self-center border-border/70 bg-background/60 text-muted-foreground shadow-none hover:bg-accent hover:text-foreground"
+              className="size-8 self-center border-border/70 bg-background/60 text-muted-foreground shadow-none hover:bg-accent hover:text-accent-foreground"
               onClick={() => {
                 void copyTranscript(entry.text)
               }}

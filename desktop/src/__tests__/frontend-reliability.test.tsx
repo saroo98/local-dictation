@@ -88,7 +88,7 @@ describe('frontend reliability', () => {
       .mockImplementationOnce(() => new Promise((resolve) => { resolveRead = resolve }))
     const bridge = { ...createMockBridge(), getSettings, getState: vi.fn(async () => idle),
       saveSettings: vi.fn(async () => ({ ...defaultSettings, save_location: 'new location' })),
-      onState: (listener: (state: AppState) => void) => { notify = listener; return () => {} } }
+      onState: (listener: (state: AppState) => void) => { notify = listener; listener(idle); return () => {} } }
     renderPage(<SettingsPage />, bridge)
     const input = await screen.findByLabelText('Save Location')
     await act(async () => { notify({ ...idle, connected: false }) })
@@ -131,7 +131,7 @@ describe('frontend reliability', () => {
     let notify!: (state: AppState) => void
     const getHistory = vi.fn().mockResolvedValueOnce([{ text: 'old', created_at: null }]).mockResolvedValue([{ text: 'same text', created_at: null }])
     const bridge = { ...createMockBridge(), getState: vi.fn(async () => idle), getHistory,
-      onState: (listener: (state: AppState) => void) => { notify = listener; return () => {} } }
+      onState: (listener: (state: AppState) => void) => { notify = listener; listener(idle); return () => {} } }
     renderPage(<HistoryPage />, bridge)
     expect(await screen.findByText('old')).toBeInTheDocument()
     await act(async () => { notify({ ...idle, latestTranscript: 'same text', history_revision: 1 }) })
@@ -183,7 +183,10 @@ describe('frontend reliability', () => {
   })
 
   it('retains a completed transcript when backend health becomes unavailable', async () => {
-    const bridge = { ...createMockBridge(), getState: vi.fn(async () => ({ ...idle, latestTranscript: 'Keep this completed text' })), onState: () => () => {} }
+    const bridge = { ...createMockBridge(), onState: (listener: (state: AppState) => void) => {
+      listener({ ...idle, latestTranscript: 'Keep this completed text' })
+      return () => {}
+    } }
     const ui = (status: BackendStatus) => <BridgeContext.Provider value={bridge}><ThemeProvider><BackendStatusContext.Provider value={{ backendStatus: status, refreshBackendStatus: async () => status, startBackend: async () => status, stopBackend: async () => status, restartBackend: async () => status }}><RecordingPage /></BackendStatusContext.Provider></ThemeProvider></BridgeContext.Provider>
     const { rerender } = render(ui({ status: 'ready', owned: true, message: 'Ready', log_path: '' }))
     expect(await screen.findByText('Keep this completed text')).toBeInTheDocument()
@@ -215,11 +218,18 @@ describe('frontend reliability', () => {
     expect(write).not.toHaveBeenCalled()
   })
 
-  it('keeps the latest model order when a previous read completes late', async () => {
+  it('keeps the latest models when a read from before hiding completes late', async () => {
     let finishSpeed!: (models: typeof modelFixtures) => void
     const getModels = vi.fn().mockImplementationOnce(() => new Promise<typeof modelFixtures>((resolve) => { finishSpeed = resolve })).mockResolvedValue([modelFixtures[5]])
     renderPage(<ModelsPage />, { ...createMockBridge(), getModels })
     await userEvent.setup().click(screen.getByRole('button', { name: /accuracy order/i }))
+    expect(getModels).toHaveBeenCalledOnce()
+    for (const hidden of [true, false]) {
+      act(() => {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+    }
     expect(await screen.findByText('High Accuracy (2.88 GB)')).toBeInTheDocument()
     await act(async () => { finishSpeed([modelFixtures[0]]) })
     expect(screen.getByText('High Accuracy (2.88 GB)')).toBeInTheDocument()

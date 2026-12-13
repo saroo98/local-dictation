@@ -57,10 +57,60 @@ export async function watchCurrentWindowMoved(onMoved: (position: TauriWindowPos
   })
 }
 
-export async function watchCurrentWindowVisibility(onVisible: (visible: boolean) => void) {
-  if (!isTauriWindowRuntime()) return () => {}
-  // Global listeners also receive hide/show events targeted at other windows.
-  return getCurrentWindow().listen<boolean>('local-dictation:window-visibility', ({ payload }) => {
-    onVisible(payload)
-  })
+const visibilityListeners = new Set<(visible: boolean) => void>()
+let currentVisibility: boolean | undefined
+let stopWatching: (() => void) | undefined
+
+function watchWindowVisibility() {
+  let cancelled = false
+  let unlisten: (() => void) | undefined
+
+  function publish(visible: boolean) {
+    if (cancelled || currentVisibility === visible) return
+    currentVisibility = visible
+    visibilityListeners.forEach((listener) => listener(visible))
+  }
+
+  function readDocument() { publish(!document.hidden) }
+
+  async function start() {
+    if (isTauriWindowRuntime()) {
+      try {
+        // Global listeners also receive hide/show events targeted at other windows.
+        unlisten = await getCurrentWindow().listen<boolean>('local-dictation:window-visibility', ({ payload }) => {
+          document.removeEventListener('visibilitychange', readDocument)
+          publish(payload)
+        })
+        if (cancelled) { unlisten(); return }
+        const initial = await invoke<boolean>('current_window_visible')
+        if (cancelled || currentVisibility !== undefined) return
+        if (typeof initial === 'boolean') { publish(initial); return }
+      } catch { /* Use DOM visibility if the native event bus or query is unavailable. */ }
+    }
+    if (!cancelled && currentVisibility === undefined) {
+      document.addEventListener('visibilitychange', readDocument)
+      readDocument()
+    }
+  }
+
+  void start()
+  return () => {
+    cancelled = true
+    unlisten?.()
+    document.removeEventListener('visibilitychange', readDocument)
+  }
+}
+
+export function observeWindowVisibility(onVisible: (visible: boolean) => void) {
+  visibilityListeners.add(onVisible)
+  if (visibilityListeners.size === 1) stopWatching = watchWindowVisibility()
+  else if (currentVisibility !== undefined) onVisible(currentVisibility)
+  return () => {
+    visibilityListeners.delete(onVisible)
+    if (visibilityListeners.size === 0) {
+      stopWatching?.()
+      stopWatching = undefined
+      currentVisibility = undefined
+    }
+  }
 }

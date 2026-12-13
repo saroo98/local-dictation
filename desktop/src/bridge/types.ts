@@ -61,6 +61,7 @@ export interface AppState {
   settings_error?: string
   history_error?: string
   recording_ready?: boolean
+  state_revision?: number
   history_revision?: number
   connected?: boolean
   connection_error?: string
@@ -106,6 +107,7 @@ export interface Bridge {
   copyModelPath(choice: string): Promise<void>
   addCustomModel(name: string, source: string): Promise<void>
   getState(): Promise<AppState>
+  /** Includes the initial snapshot, once the surface is visible, and subsequent changes. */
   onState(callback: (state: AppState) => void): () => void
   startRecording(): Promise<void>
   stopRecording(): Promise<void>
