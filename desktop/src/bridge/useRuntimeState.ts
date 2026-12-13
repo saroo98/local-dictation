@@ -12,21 +12,7 @@ export function useRuntimeState() {
 
   useEffect(() => {
     if (!backendReady) return
-    let cancelled = false
-    let received = false
-    const off = bridge.onState((next) => {
-      if (!cancelled) { received = true; setState(next) }
-    })
-    void bridge.getState().then((next) => {
-      if (!cancelled && !received) setState(next)
-    }).catch((error: unknown) => {
-      if (!cancelled && !received) setState((current) => ({
-        recording: false, transcribing: false, waiting_for_target_click: false,
-        status: 'idle', latestTranscript: '', activeModel: '', activeLanguage: '',
-        ...current, connected: false, connection_error: error instanceof Error ? error.message : 'Backend disconnected.',
-      }))
-    })
-    return () => { cancelled = true; off() }
+    return bridge.onState(setState)
   }, [backendReady, bridge])
 
   const visibleState = backendReady || !state ? state : {

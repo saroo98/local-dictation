@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { BackendStatusProvider } from '@/bridge/BackendStatusProvider'
 import { BridgeContext } from '@/bridge/bridgeContext'
@@ -17,7 +17,6 @@ import { modelFixtures } from '@/fixtures/models'
 import { ThemeProvider } from '@/theme/theme-provider'
 
 const invokeMock = vi.hoisted(() => vi.fn())
-const startDraggingMock = vi.hoisted(() => vi.fn(async () => undefined))
 const onMovedMock = vi.hoisted(() => vi.fn(async () => () => {}))
 const listenMock = vi.hoisted(() => vi.fn(async () => () => {}))
 
@@ -28,7 +27,6 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({
-    startDragging: startDraggingMock,
     onMoved: onMovedMock,
   }),
 }))
@@ -91,7 +89,7 @@ function createBridge(overrides: Partial<Bridge> = {}): Bridge {
     copyModelPath: vi.fn(async () => undefined),
     addCustomModel: vi.fn(async () => undefined),
     getState: vi.fn(async () => idleState),
-    onState: vi.fn(() => () => {}),
+    onState: vi.fn((listener: (state: AppState) => void) => { listener(idleState); return () => {} }),
     startRecording: vi.fn(async () => undefined),
     stopRecording: vi.fn(async () => undefined),
     toggleRecording: vi.fn(async () => undefined),
@@ -120,7 +118,7 @@ function renderWithBackendProvider(ui: ReactNode, bridge = createBridge()) {
   return render(
     <BridgeContext.Provider value={bridge}>
       <ThemeProvider>
-        <BackendStatusProvider autoStartInTauri>{ui}</BackendStatusProvider>
+        <BackendStatusProvider>{ui}</BackendStatusProvider>
       </ThemeProvider>
     </BridgeContext.Provider>,
   )
@@ -132,13 +130,15 @@ function BackendProbe() {
 }
 
 describe('stage 6 device and Tauri surfaces', () => {
-  it('auto-starts the backend once through the shared provider when Tauri owns the app', async () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('respects a stopped backend when the native shell owns startup', async () => {
     const bridge = createBridge()
 
     renderWithBackendProvider(<BackendProbe />, bridge)
 
-    await waitFor(() => expect(bridge.startBackend).toHaveBeenCalledOnce())
-    expect(await screen.findByText('starting')).toBeInTheDocument()
+    expect(await screen.findByText('not_running')).toBeInTheDocument()
+    expect(bridge.startBackend).not.toHaveBeenCalled()
   })
 
   it('renders device choices including disabled Vulkan and saves the stored device value', async () => {
@@ -160,13 +160,14 @@ describe('stage 6 device and Tauri surfaces', () => {
     expect(screen.getByText('Fast (464 MB)')).toBeInTheDocument()
   })
 
-  it('Tauri bubble left-click toggles recording and right-click opens the React popover window', async () => {
+  it('Tauri bubble left-click starts recording and right-click opens the React popover window', async () => {
     const user = userEvent.setup()
     const bridge = createBridge()
     renderWithBridge(<FloatingBubbleSurface />, bridge)
 
     await user.click(await screen.findByRole('button', { name: /toggle recording/i }))
-    expect(bridge.toggleRecording).toHaveBeenCalledOnce()
+    expect(bridge.startRecording).toHaveBeenCalledOnce()
+    expect(bridge.toggleRecording).not.toHaveBeenCalled()
 
     await user.pointer({ keys: '[MouseRight]', target: screen.getByRole('button', { name: /toggle recording/i }) })
     expect(invokeMock).toHaveBeenCalledWith('quick_popover_show')
@@ -181,8 +182,32 @@ describe('stage 6 device and Tauri surfaces', () => {
     fireEvent.pointerMove(bubble, { buttons: 1, clientX: 24, clientY: 24 })
     fireEvent.click(bubble)
 
-    await waitFor(() => expect(startDraggingMock).toHaveBeenCalledOnce())
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('bubble_drag', { x: 10, y: 10 }))
+    expect(bridge.startRecording).not.toHaveBeenCalled()
     expect(bridge.toggleRecording).not.toHaveBeenCalled()
+  })
+
+  it('accepts the next deliberate click when native drag consumes pointer-up', async () => {
+    const bridge = createBridge()
+    renderWithBridge(<FloatingBubbleSurface />, bridge)
+    const bubble = await screen.findByRole('button', { name: /toggle recording/i })
+    fireEvent.pointerDown(bubble, { button: 0, buttons: 1, clientX: 10, clientY: 10 })
+    fireEvent.pointerMove(bubble, { buttons: 1, clientX: 24, clientY: 24 })
+    await userEvent.setup().click(bubble)
+    expect(bridge.startRecording).toHaveBeenCalledOnce()
+  })
+
+  it('does not take focus to show recovery while resources are still loading', async () => {
+    const bridge = createBridge({
+      onState(listener) {
+        listener({ ...idleState, loading: true, recording_ready: false })
+        return () => {}
+      },
+    })
+    renderWithBridge(<FloatingBubbleSurface />, bridge)
+    await userEvent.setup().click(await screen.findByRole('button', { name: /toggle recording/i }))
+    expect(bridge.startRecording).not.toHaveBeenCalled()
+    expect(invokeMock).not.toHaveBeenCalledWith('main_window_show', expect.anything())
   })
 
   it('React quick popover uses real history and four footer actions', async () => {
@@ -194,6 +219,18 @@ describe('stage 6 device and Tauri surfaces', () => {
     expect(screen.getByRole('button', { name: /tray/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^close$/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /close app/i })).not.toBeInTheDocument()
+  })
+
+  it('copies full text from a truncated quick history row and confirms it inline', async () => {
+    const text = 'متن محلی '.repeat(30)
+    const entry = { text, created_at: null }
+    renderWithBridge(<QuickHistoryPopoverSurface />, createBridge({ getHistory: async () => [entry, entry] }))
+    const buttons = await screen.findAllByRole('button', { name: 'Copy transcript' })
+    expect(buttons).toHaveLength(2)
+    expect(screen.queryByText(text)).not.toBeInTheDocument()
+    await userEvent.setup().click(buttons[1])
+    expect(invokeMock).toHaveBeenCalledWith('copy_transcript', { text })
+    expect(await screen.findByRole('status')).toHaveTextContent('Copied transcript')
   })
 
   it('React quick popover tray hides the app and close hides only the popover', async () => {
@@ -221,6 +258,31 @@ describe('stage 6 device and Tauri surfaces', () => {
     expect(await screen.findByText('Starting')).toBeInTheDocument()
     expect(screen.queryByText('Error')).not.toBeInTheDocument()
     expect(bridge.getState).not.toHaveBeenCalled()
+  })
+
+  it('can explicitly restore the bubble after hiding to the tray', async () => {
+    const user = userEvent.setup()
+    renderWithBridge(<RecordingPage />)
+    await user.click(screen.getByRole('button', { name: 'Hide to tray' }))
+    expect(invokeMock).toHaveBeenCalledWith('app_hide_to_tray')
+    await user.click(screen.getByRole('button', { name: 'Show bubble' }))
+    expect(invokeMock).toHaveBeenCalledWith('bubble_restore')
+  })
+
+  it('keeps the latest transcript accessible without reading history until preview is requested', async () => {
+    const bridge = createBridge({
+      onState: (listener) => {
+        listener({ ...idleState, latestTranscript: 'Just dictated.' })
+        return () => {}
+      },
+    })
+    renderWithBridge(<RecordingPage />, bridge)
+    expect(await screen.findByText('Just dictated.')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Copy last' })).toBeEnabled()
+    expect(bridge.getHistory).not.toHaveBeenCalled()
+    await userEvent.setup().click(screen.getByText(/Floating bubble and transcript popover preview/))
+    expect(await screen.findByText('Recent transcript')).toBeVisible()
+    expect(bridge.getHistory).toHaveBeenCalledOnce()
   })
 
   it('Recording page treats backend startup as starting and does not request app state yet', async () => {

@@ -1,5 +1,8 @@
 # Implementation verification
 
+For 0.2.0 see the [Windows performance and reliability report](windows-performance.md).
+The following records describe earlier versions.
+
 The final branded build is version 0.1.2, checked and installed on 2026-10-04.
 [The logo release evidence](audit-evidence/logo-release-verification.json)
 records exact final artifact identities, supplied icon sizes, executable and

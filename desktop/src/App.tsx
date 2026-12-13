@@ -1,12 +1,14 @@
-import { useLayoutEffect } from 'react'
+import { lazy, Suspense, useLayoutEffect } from 'react'
 
 import { AppProviders } from '@/app/AppProviders'
-import { DesktopApp } from '@/app/DesktopApp'
 import { FloatingBubbleSurface } from '@/components/dictation/FloatingBubbleSurface'
 import { QuickHistoryPopoverSurface } from '@/components/dictation/QuickHistoryPopoverSurface'
 import { TauriBubbleController } from '@/components/dictation/TauriBubbleController'
 
 type AppSurface = 'main' | 'bubble' | 'quick-popover'
+
+// Keep the page components and settings controls out of both utility webviews.
+const DesktopApp = lazy(() => import('@/app/DesktopApp'))
 
 function currentSurface(): AppSurface {
   const surface = new URLSearchParams(window.location.search).get('surface')
@@ -28,7 +30,9 @@ export default function App() {
       {surface === 'main' ? (
         <>
           <TauriBubbleController />
-          <DesktopApp />
+          <Suspense fallback={<p role="status" className="p-6">Loading Local Dictation…</p>}>
+            <DesktopApp />
+          </Suspense>
         </>
       ) : null}
     </AppProviders>

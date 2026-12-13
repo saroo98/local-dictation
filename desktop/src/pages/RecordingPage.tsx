@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { CircleDot, PanelBottomClose } from 'lucide-react'
+import { useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { getBridgeRuntimeLabel } from '@/bridge'
 import { useBridge } from '@/bridge/bridgeContext'
+import { useHistory } from '@/bridge/useHistory'
 import { useRuntimeState } from '@/bridge/useRuntimeState'
-import type { HistoryEntry } from '@/bridge/types'
 import type { RouteId, RoutePageProps } from '@/app/routes'
 import { BubblePreview } from '@/components/dictation/BubblePreview'
 import { RecordButton } from '@/components/dictation/RecordButton'
@@ -14,51 +15,35 @@ import { PageHeader } from '@/components/shell/PageHeader'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { showMainWindow } from '@/tauri/windowControls'
+import { hideAppToTray, restoreBubbleWindow, showMainWindow } from '@/tauri/windowControls'
 
 export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
   const bridge = useBridge()
   const runtimeLabel = getBridgeRuntimeLabel()
   const { state, backendReady, backendStatus } = useRuntimeState()
-  const [history, setHistory] = useState<HistoryEntry[]>([])
   const [pending, setPending] = useState(false)
+  const [showPreview, setShowPreview] = useState(runtimeLabel !== 'Local bridge')
   const actionPending = useRef(false)
   const isBrowserMockBackend = backendStatus?.health?.backend_owner === 'browser-mock'
   const isLocalBridge = runtimeLabel === 'Local bridge' || (backendStatus !== null && !isBrowserMockBackend)
-  const canReadRuntimeState = !isLocalBridge || backendReady
+  const canReadRuntimeState = backendReady && state !== null && state.connected !== false
   const showBackendAlert = isLocalBridge && backendStatus !== null && !backendReady
+  const showRecordingAlert = !showBackendAlert && state && (
+    state.error || state.connected === false || (state.recording_ready === false && !state.loading)
+  )
   const recordingDisabled = pending || !canReadRuntimeState
-  const historyRevision = state?.history_revision ?? 0
-
-  useEffect(() => {
-    let mounted = true
-    if (!canReadRuntimeState) {
-      return () => {
-        mounted = false
-      }
-    }
-    void bridge
-      .getHistory()
-      .then((next) => {
-        if (mounted) setHistory(next)
-      })
-      .catch(() => {
-        // Preserve the latest successfully read preview during a transient failure.
-      })
-    return () => {
-      mounted = false
-    }
-  }, [bridge, canReadRuntimeState, historyRevision])
+  const { entries } = useHistory(bridge, showPreview && canReadRuntimeState, state?.history_revision)
 
   async function toggleRecording() {
-    if (actionPending.current || recordingDisabled || state?.loading || state?.transcribing || state?.connected === false || state?.recording_ready === false) return
+    if (!state || actionPending.current || recordingDisabled || state.loading || state.transcribing || state.recording_ready === false) return
     actionPending.current = true
     setPending(true)
     try {
-      await bridge.toggleRecording()
-      await bridge.getState()
+      // A global shortcut may already have changed the state since this button rendered.
+      if (state.recording) await bridge.stopRecording()
+      else await bridge.startRecording()
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not toggle recording')
+      toast.error(error instanceof Error ? error.message : 'Could not change recording state')
     } finally { actionPending.current = false; setPending(false) }
   }
 
@@ -89,65 +74,66 @@ export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
     backendStatus?.status === 'starting'
       ? `${backendStatus.message} You can keep using the rest of the app while it loads.`
       : `${backendStatus?.message ?? 'Backend not running.'} Open Help/About for backend recovery controls.`
-  const displayState = state
-  const displayHistory = history
 
   return (
-    <div>
-      <PageHeader
-        title="Recording"
-        description={
-          runtimeLabel === 'Local bridge'
-            ? 'Record and transcribe speech locally.'
-            : 'Browser review uses the mock bridge. Run inside Tauri with the Python app running for real controls.'
-        }
-      />
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_420px]">
-        <div className="space-y-5">
-          <Card className="ld-card-shadow">
-            <CardContent className="flex flex-col items-center gap-5 p-8 text-center">
-              {showBackendAlert ? (
-                <Alert>
-                  <AlertTitle>{backendAlertTitle}</AlertTitle>
-                  <AlertDescription>{backendAlertDescription}</AlertDescription>
-                </Alert>
-              ) : null}
-              {displayState?.error || displayState?.connected === false || displayState?.recording_ready === false ? (
-                <Alert>
-                  <AlertTitle>{displayState?.connected === false ? 'Backend disconnected' : 'Recording needs attention'}</AlertTitle>
-                  <AlertDescription>
-                    {displayState.connection_error || displayState.error || 'Recording resources are unavailable. Check Models and your microphone settings.'}
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {displayState.recording_ready === false ? <Button variant="outline" disabled={pending || Boolean(displayState.loading) || displayState.connected === false} onClick={() => void retryResources()}>Retry resources</Button> : null}
-                      <Button variant="outline" onClick={() => navigate('models')}>Open Models</Button>
-                      <Button variant="outline" onClick={() => navigate('settings')}>Open Settings</Button>
-                    </div>
-                  </AlertDescription>
-                </Alert>
-              ) : null}
-              <RecordButton
-                state={displayState}
-                onToggle={() => void toggleRecording()}
-                disabled={recordingDisabled}
-              />
-              <div>
-                <p className="font-medium">Click once to record, click again to stop.</p>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {runtimeLabel === 'Local bridge'
-                    ? 'When transcription is ready, click a writable target to paste the text.'
-                    : 'The mock flow transcribes after stop and keeps output clipboard-ready.'}
-                </p>
-              </div>
-            </CardContent>
-          </Card>
-          <RecordingStatusCard state={displayState} mock={!isLocalBridge} />
-          <TranscriptPreview text={displayState?.latestTranscript ?? ''} onOpenHistory={() => navigate('history')} />
-        </div>
-        <div>
-          <p className="mb-3 text-sm font-medium text-muted-foreground">Floating bubble and transcript popover preview</p>
-          <BubblePreview entries={displayHistory} />
-        </div>
+    <div className="mx-auto max-w-5xl space-y-5">
+      {runtimeLabel !== 'Local bridge' && (
+        <PageHeader title="Recording" description="Browser review uses the mock bridge. Run inside Tauri with the Python app running for real controls." />
+      )}
+      {showBackendAlert ? (
+        <Alert>
+          <AlertTitle>{backendAlertTitle}</AlertTitle>
+          <AlertDescription>{backendAlertDescription}</AlertDescription>
+        </Alert>
+      ) : null}
+      {showRecordingAlert ? (
+        <Alert>
+          <AlertTitle>{state.connected === false ? 'Backend disconnected' : 'Recording needs attention'}</AlertTitle>
+          <AlertDescription>
+            {state.connection_error || state.error || 'Recording resources are unavailable. Check Models and your microphone settings.'}
+            <div className="mt-3 flex flex-wrap gap-2">
+              {state.recording_ready === false ? <Button variant="outline" disabled={pending || Boolean(state.loading) || state.connected === false} onClick={() => void retryResources()}>Retry resources</Button> : null}
+              <Button variant="outline" onClick={() => navigate('models')}>Open Models</Button>
+              <Button variant="outline" onClick={() => navigate('settings')}>Open Settings</Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      <div className="grid gap-5 md:grid-cols-2">
+        <Card className="ld-card-shadow flex items-center justify-center">
+          <CardContent className="flex flex-col items-center gap-4 p-5 text-center lg:flex-row lg:text-left">
+            <RecordButton
+              state={state}
+              onToggle={() => void toggleRecording()}
+              disabled={recordingDisabled}
+            />
+            <div>
+              <p className="font-medium">Click once to record and again to stop.</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {runtimeLabel === 'Local bridge'
+                  ? 'To paste manually, copy the transcript below.'
+                  : 'The mock flow transcribes after stop and keeps output clipboard-ready.'}
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+        <RecordingStatusCard state={state} mock={!isLocalBridge} />
       </div>
+      <TranscriptPreview text={state?.latestTranscript ?? ''} onOpenHistory={() => navigate('history')} />
+      {runtimeLabel === 'Local bridge' && (
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={() => void restoreBubbleWindow().catch(() => toast.error('Could not show the bubble'))}>
+            <CircleDot /> Show bubble
+          </Button>
+          <Button variant="outline" onClick={() => void hideAppToTray().catch(() => toast.error('Could not hide to tray'))}>
+            <PanelBottomClose /> Hide to tray
+          </Button>
+        </div>
+      )}
+      <details open={showPreview} onToggle={(event) => setShowPreview(event.currentTarget.open)}>
+        <summary className="cursor-pointer text-sm font-medium text-muted-foreground">Floating bubble and transcript popover preview</summary>
+        {showPreview && <div className="mt-3 max-w-md"><BubblePreview entries={entries} /></div>}
+      </details>
     </div>
   )
 }

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import ctypes
 from ctypes import wintypes
 import json
@@ -17,7 +19,7 @@ import traceback
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence
 
 # ---------------------------------------------------------------------
 # NVIDIA CUDA DLL discovery
@@ -62,6 +64,11 @@ def add_nvidia_dll_dirs() -> None:
 
 add_nvidia_dll_dirs()
 
+# Bound worker spin after inference and reuse short-lived CPU buffers.
+os.environ.setdefault("KMP_BLOCKTIME", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("CT2_CPU_ALLOCATOR_CACHE_MB", "64")
+
 
 import config
 from control_bridge import ControlCommandRouter
@@ -71,13 +78,20 @@ import persistence
 import numpy as np
 import pyautogui
 import pyperclip
-import sounddevice as sd
 import tkinter as tk
 import tkinter.font as tkfont
 import tkinter.ttk as ttk
 
-from faster_whisper import WhisperModel
 from pynput import keyboard, mouse
+
+if TYPE_CHECKING:
+    from faster_whisper import WhisperModel
+
+# comtypes initializes the importing thread. Keep worker apartments independent.
+try:
+    import comtypes
+except (ImportError, OSError):
+    comtypes = None
 
 try:
     import pystray
@@ -107,16 +121,22 @@ recording = False
 transcribing = False
 waiting_for_target_click = False
 paste_after_transcription = False
+# None permits a retry after a busy clipboard. Zero means ownership could not be verified.
+pending_clipboard_sequence: Optional[int] = None
 
 audio_chunks: List[np.ndarray] = []
 latest_transcript: Optional[str] = None
 
 state_lock = threading.Lock()
+state_changed = threading.Condition()
+state_revision = 0
+recording_action_lock = threading.Lock()
 log_write_lock = threading.RLock()
 loading = False
 operation_error = ""
 history_lock = threading.RLock()
 history_revision = 0
+history_write_error = ""
 settings_operation_lock = threading.Lock()
 
 root: Optional[tk.Tk] = None
@@ -933,21 +953,22 @@ def stop_tray_icon() -> None:
         pass
 
 
-def toggle_recording_from_shortcut() -> None:
-    show_bubble_window()
-
+def toggle_recording_from_shortcut() -> bool:
     with state_lock:
         is_recording = recording
         is_transcribing = transcribing
 
     if is_transcribing:
         log("Shortcut ignored while transcribing.")
-        return
+        return False
 
     if is_recording:
         stop_recording(reason="shortcut-toggle")
-    else:
-        start_recording(source="shortcut-toggle")
+    elif not start_recording(source="shortcut-toggle"):
+        return False
+    if visual_shell_enabled(backend_owner):
+        show_bubble_window()
+    return True
 
 
 def control_state_status(
@@ -1017,16 +1038,42 @@ def control_models_data(args: dict) -> List[dict]:
     return models
 
 
-def control_state_data() -> dict:
+def microphone_active() -> bool:
+    stream = audio_stream
+    try:
+        return stream is not None and bool(getattr(stream, "active", True))
+    except Exception:
+        # PortAudio can raise if the default device was unplugged.
+        return False
+
+
+def notify_state_changed() -> None:
+    global state_revision
+    with state_changed:
+        state_revision += 1
+        state_changed.notify_all()
+
+
+def control_state_data(*, include_transcript: bool = True, after_revision: int | None = None) -> dict:
+    # Return changes immediately while staying below the bridge's 2 s deadline.
+    with state_changed:
+        if after_revision == state_revision:
+            state_changed.wait_for(lambda: after_revision != state_revision, timeout=1.2)
+        revision = state_revision
     with state_lock:
         is_recording = recording
         is_transcribing = transcribing
         is_waiting = waiting_for_target_click
-        transcript = latest_transcript or ""
+        transcript = latest_transcript if include_transcript else None
         is_loading = loading
-        error = operation_error or persistence.read_errors.get(config.SETTINGS_FILE, "") or persistence.read_errors.get(config.TRANSCRIPT_HISTORY_FILE, "")
+        ready = is_recording or (not is_loading and model is not None and microphone_active())
+        error = " ".join(filter(None, (operation_error, history_write_error)))
+        error = error or persistence.read_errors.get(config.SETTINGS_FILE, "") or persistence.read_errors.get(config.TRANSCRIPT_HISTORY_FILE, "")
+        if not ready and not is_loading and model is not None and not error:
+            error = "Microphone unavailable. Check the input device and retry recording resources."
 
     return {
+        "state_revision": revision,
         "recording": is_recording,
         "transcribing": is_transcribing,
         "waiting_for_target_click": is_waiting,
@@ -1035,10 +1082,10 @@ def control_state_data() -> dict:
             is_transcribing=is_transcribing,
             is_waiting=is_waiting,
         ),
-        "latestTranscript": transcript,
+        "latestTranscript": transcript or "",
         "loading": is_loading,
         "error": error,
-        "recording_ready": model is not None and audio_stream is not None and not is_loading,
+        "recording_ready": ready,
         "history_revision": history_revision,
         "settings_error": persistence.read_errors.get(config.SETTINGS_FILE, ""),
         "history_error": persistence.read_errors.get(config.TRANSCRIPT_HISTORY_FILE, ""),
@@ -1048,7 +1095,7 @@ def control_state_data() -> dict:
 
 
 def control_health_data() -> dict:
-    state = control_state_data()
+    state = control_state_data(include_transcript=False)
     uptime_seconds = max(time.monotonic() - backend_started_monotonic, 0.0)
     return {
         "version": BACKEND_VERSION,
@@ -1089,7 +1136,14 @@ def control_retry_resources() -> dict:
         if loading or recording or transcribing:
             raise ValueError("Resources are busy. Please wait.")
         loading = True
-    root.after(0, lambda: threading.Thread(target=initialize_resources, daemon=True).start())
+    notify_state_changed()
+    try:
+        threading.Thread(target=initialize_resources, daemon=True).start()
+    except RuntimeError:
+        with state_lock:
+            loading = False
+        notify_state_changed()
+        raise
     return {'accepted': True}
 
 
@@ -1118,7 +1172,15 @@ def control_set_settings(args: dict) -> dict:
         if cleaned['hotkey'] and not is_valid_hotkey(cleaned['hotkey']):
             raise ValueError("Invalid global shortcut.")
         hotkey_changed = cleaned['hotkey'] != previous['hotkey']
-        reload_needed = any(cleaned[key] != previous[key] for key in ('model', 'device_mode')) or (model is None and 'model' in requested)
+        model_changed = cleaned['model'] != previous['model'] or (
+            settings.custom_model_source(cleaned['model'], cleaned['custom_models']) !=
+            settings.custom_model_source(previous['model'], previous['custom_models'])
+        )
+        mode = cleaned['device_mode']
+        device_changed = mode != previous['device_mode'] and not (
+            model is not None and (mode == active_device or (mode == 'auto' and active_device == 'cuda'))
+        )
+        reload_needed = model_changed or device_changed or (model is None and 'model' in requested)
         if cleaned['model'] != previous['model'] and not settings.model_is_available_locally(cleaned['model'], custom_models=cleaned.get('custom_models')):
             raise ValueError(f"Model is not installed locally: {cleaned['model']}")
         with state_lock:
@@ -1128,6 +1190,8 @@ def control_set_settings(args: dict) -> dict:
                 loading = True
                 reserved_reload = True
         candidate, device = model, active_device
+        if reserved_reload:
+            notify_state_changed()
         if reload_needed:
             candidate, device = build_model(cleaned)
         if hotkey_changed:
@@ -1138,7 +1202,7 @@ def control_set_settings(args: dict) -> dict:
             SETTINGS = cleaned
             model, active_device = candidate, device
             if reload_needed:
-                operation_error = "" if audio_stream is not None else "Recording unavailable: microphone is not initialized. Retry recording resources."
+                operation_error = "" if microphone_active() else "Recording unavailable: microphone is not initialized. Retry recording resources."
         if hotkey_changed:
             previous_listener, hotkey_listener = hotkey_listener, prepared_listener
             listener_prepared = False
@@ -1148,7 +1212,10 @@ def control_set_settings(args: dict) -> dict:
                 except Exception as exc:
                     log_exception('Previous shortcut listener cleanup failed', exc)
                     operation_error = f"Shortcut changed, but previous listener cleanup failed: {exc}"
-        if root is not None:
+        if root is not None and not visual_shell_enabled(backend_owner):
+            if reload_needed and not microphone_active():
+                initialize_resources()
+        elif root is not None:
             root.after(0, redraw_bubble_current_state)
             root.after(0, refresh_settings_panel)
         else:
@@ -1169,46 +1236,64 @@ def control_set_settings(args: dict) -> dict:
             with state_lock:
                 loading = False
         settings_operation_lock.release()
+        if reserved_reload or set(requested) != {"bubble_position"}:
+            notify_state_changed()
 
 
 def control_schedule_recording_action(command: str) -> dict:
     if root is None:
         raise ValueError("Tk root is not ready.")
 
-    with state_lock:
-        is_recording = recording
-        is_transcribing = transcribing
-        if loading:
-            raise ValueError("Resources are loading. Please wait.")
-        if command != "stop-recording" and (model is None or audio_stream is None):
-            raise ValueError(operation_error or "Model or microphone is unavailable. Retry initialization.")
+    # API commands and shortcuts share a single order without waiting on Tk.
+    with recording_action_lock:
+        with state_lock:
+            if loading:
+                raise ValueError("Resources are loading. Please wait.")
+            if not recording and command != "stop-recording" and (model is None or not microphone_active()):
+                raise ValueError(operation_error or "Model or microphone is unavailable. Retry initialization.")
+            if command == "start-recording":
+                if transcribing:
+                    raise ValueError("Cannot start recording while transcribing.")
+                if recording:
+                    raise ValueError("Already recording.")
+                callback = lambda: start_recording(source="tauri-bridge")
+            elif command == "stop-recording":
+                if not recording:
+                    raise ValueError("Not recording.")
+                callback = lambda: stop_recording(reason="tauri-bridge")
+            elif command == "toggle-recording":
+                if transcribing:
+                    raise ValueError("Cannot toggle recording while transcribing.")
+                callback = toggle_recording_from_shortcut
+            else:
+                raise ValueError(f"Unknown recording command: {command}")
 
-    if command == "start-recording":
-        if is_transcribing:
-            raise ValueError("Cannot start recording while transcribing.")
-        if is_recording:
-            raise ValueError("Already recording.")
-        root.after(0, lambda: start_recording(source="tauri-bridge"))
-    elif command == "stop-recording":
-        if not is_recording:
-            raise ValueError("Not recording.")
-        root.after(0, lambda: stop_recording(reason="tauri-bridge"))
-    elif command == "toggle-recording":
-        if is_transcribing:
-            raise ValueError("Cannot toggle recording while transcribing.")
-        root.after(0, toggle_recording_from_shortcut)
-    else:
-        raise ValueError(f"Unknown recording command: {command}")
-
-    return {"accepted": True, "state": control_state_data()}
+        if visual_shell_enabled(backend_owner):
+            root.after(0, callback)
+        elif callback() is False:
+            raise ValueError(operation_error or "Recording is unavailable. Please retry.")
+        return {"accepted": True, "state": control_state_data()}
 
 
 def control_clear_history() -> List[dict]:
-    global history_revision
+    global history_revision, history_write_error, latest_transcript, waiting_for_target_click
+    global current_recording_session_id, operation_error, pending_clipboard_sequence
     history_path = config.TRANSCRIPT_HISTORY_FILE
     with history_lock:
         persistence.atomic_write_json(history_path, [], recover=True)
-        history_revision += 1
+        with state_lock:
+            history_revision += 1
+            history_write_error = ""
+            latest_transcript = None
+            waiting_for_target_click = False
+            pending_clipboard_sequence = None
+            if not recording and not transcribing:
+                current_recording_session_id = 0  # Invalidate queued delivery of the cleared result.
+            if operation_error in (CLIPBOARD_ERROR, PASTE_ERROR):
+                operation_error = ""
+    if visual_shell_enabled(backend_owner):
+        schedule_on_tk(redraw_bubble_current_state)
+    notify_state_changed()
     log("Transcript history cleared from local bridge.")
     return []
 
@@ -1227,11 +1312,7 @@ def control_export_history(args: dict) -> str:
     if not content:
         raise ValueError("No history to export.")
 
-    export_dir = default_export_dir()
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_path = export_dir / f"dictation_export_{stamp}{settings.export_extension(text_format)}"
-    export_dir.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(content, encoding="utf-8")
+    out_path = write_history_export(content, text_format)
     log(f"Exported {len(entries)} transcripts from local bridge -> {out_path}")
     return str(out_path)
 
@@ -1265,7 +1346,11 @@ def control_download_model(args: dict) -> dict:
         log(f"Model downloaded from local bridge: {choice}")
         set_model_download_status(choice, "idle")
 
-    threading.Thread(target=worker, daemon=True).start()
+    try:
+        threading.Thread(target=worker, daemon=True).start()
+    except RuntimeError as exc:
+        set_model_download_status(choice, "error", str(exc))
+        raise
     return {"choice": choice, "status": "downloading"}
 
 
@@ -1350,8 +1435,8 @@ class BubbleControlActions:
     def list_models(self, args: dict):
         return control_models_data(args)
 
-    def get_state(self):
-        return control_state_data()
+    def get_state(self, *, include_transcript=True, after_revision=None):
+        return control_state_data(include_transcript=include_transcript, after_revision=after_revision)
 
     def set_settings(self, args: dict):
         return control_set_settings(args)
@@ -1383,7 +1468,10 @@ class BubbleControlActions:
             return False
 
         if command == "toggle-record":
-            root.after(0, toggle_recording_from_shortcut)
+            if visual_shell_enabled(backend_owner):
+                root.after(0, toggle_recording_from_shortcut)
+            else:
+                on_hotkey_toggle()
             return True
         if command == "show-history":
             root.after(0, show_history_panel)
@@ -1652,54 +1740,50 @@ def effective_device_mode() -> str:
 # Model loading
 # ---------------------------------------------------------------------
 
-def make_cuda_model(values=None) -> WhisperModel:
+def make_model(values, device: str, compute_type: str, **options) -> WhisperModel:
     values = SETTINGS if values is None else values
+    path = settings.local_model_path(values['model'], values.get('custom_models'))
+    # Keep the control service usable while native libraries load, or if one fails.
+    from faster_whisper import WhisperModel
+
     return WhisperModel(
-        str(settings.local_model_path(values['model'], values.get('custom_models'))),
-        device="cuda",
-        compute_type=config.CUDA_COMPUTE_TYPE,
+        str(path), device=device, compute_type=compute_type,
         download_root=config.MODEL_DOWNLOAD_ROOT,
         local_files_only=config.LOCAL_FILES_ONLY,
         num_workers=config.MODEL_NUM_WORKERS,
+        **options,
     )
+
+
+def make_cuda_model(values=None) -> WhisperModel:
+    return make_model(values, "cuda", config.CUDA_COMPUTE_TYPE)
 
 
 def make_cpu_model(values=None) -> WhisperModel:
-    values = SETTINGS if values is None else values
-    return WhisperModel(
-        str(settings.local_model_path(values['model'], values.get('custom_models'))),
-        device="cpu",
-        compute_type=config.CPU_COMPUTE_TYPE,
-        cpu_threads=config.CPU_THREADS,
-        download_root=config.MODEL_DOWNLOAD_ROOT,
-        local_files_only=config.LOCAL_FILES_ONLY,
-        num_workers=config.MODEL_NUM_WORKERS,
-    )
+    threads = min(config.CPU_THREADS, os.cpu_count() or 1)
+    return make_model(values, "cpu", config.CPU_COMPUTE_TYPE, cpu_threads=threads)
 
 
 def warm_up_model(loaded_model: WhisperModel, values=None) -> None:
-    """
-    Forces the actual backend libraries to run immediately.
+    """Exercise both native inference stages without decoding 30 seconds of padding."""
+    from faster_whisper.tokenizer import Tokenizer
 
-    Without this, CUDA can appear to load successfully, then fail later during
-    the first real transcription with errors such as cublas64_12.dll missing.
-    """
-    silence = np.zeros(config.SAMPLE_RATE, dtype=np.float32)
-
-    segments, _info = loaded_model.transcribe(
-        silence,
-        language=settings.language_to_whisper_code((values or SETTINGS)['language']),
-        task="transcribe",
-        beam_size=1,
-        best_of=1,
-        vad_filter=False,
-        condition_on_previous_text=False,
-        temperature=0.0,
+    language = settings.language_to_whisper_code((values or SETTINGS)["language"])
+    tokenizer = Tokenizer(loaded_model.hf_tokenizer, loaded_model.model.is_multilingual,
+                          task="transcribe", language=language or "en")
+    features = loaded_model.feature_extractor(np.zeros(config.SAMPLE_RATE // 4, dtype=np.float32))
+    encoded = loaded_model.encode(features)
+    if language is None and loaded_model.model.is_multilingual:
+        loaded_model.model.detect_language(encoded)
+    prompt = tokenizer.sot_sequence
+    loaded_model.model.generate(
+        encoded, [prompt], beam_size=1, max_length=len(prompt) + 1,
+        return_scores=True, return_no_speech_prob=True,
     )
 
-    # Force generator execution.
-    for _segment in segments:
-        pass
+
+def memory_exhausted(exc: Exception) -> bool:
+    return isinstance(exc, MemoryError) or "out of memory" in str(exc).lower()
 
 
 def build_model(values: dict) -> tuple:
@@ -1717,7 +1801,18 @@ def build_model(values: dict) -> tuple:
             if device_mode == "cuda":
                 log_exception("CUDA model load failed and CPU fallback is disabled", exc)
                 raise
-            log_exception("CUDA failed; falling back to CPU", exc)
+            low_memory = memory_exhausted(exc)
+            log_exception("CUDA model failed", exc)
+            loaded_model = None  # Release the failed GPU candidate before loading CPU weights.
+        if low_memory:
+            try:
+                log("CUDA memory exhausted. Trying smaller int8_float16 weights.")
+                loaded_model = make_model(values, "cuda", "int8_float16")
+                warm_up_model(loaded_model, values)
+                return loaded_model, 'cuda'
+            except Exception as exc:
+                loaded_model = None
+                log_exception("Reduced-memory CUDA failed; falling back to CPU", exc)
 
     log(f"Using CPU {config.CPU_COMPUTE_TYPE}.")
     loaded_model = make_cpu_model(values)
@@ -1824,7 +1919,8 @@ def draw_bubble_state(canvas: tk.Canvas, text: str, bg: str) -> None:
 def set_bubble(text: str, bg: str) -> None:
     global current_bubble_text, current_bubble_bg
 
-    if root is None:
+    notify_state_changed()
+    if root is None or not visual_shell_enabled(backend_owner):
         return
 
     if config.DEBUG_LOG_BUBBLE_STATES:
@@ -1896,57 +1992,45 @@ def audio_callback(indata, frames, time_info, status) -> None:
     global recording_callback_chunks, recording_callback_frames
     global recording_first_audio_monotonic, recording_last_audio_monotonic
 
-    if status:
-        status_text = str(status)
-        log(f"Audio status: {status_text}")
+    if not recording:
+        return
 
     with state_lock:
-        if status and len(recording_status_events) < 20:
-            recording_status_events.append(str(status))
-
-        if recording:
-            audio_chunks.append(indata.copy())
-            recording_callback_chunks += 1
-            recording_callback_frames += frames
-
-            now = time.monotonic()
-            is_first_callback = recording_first_audio_monotonic is None
-
-            if is_first_callback:
-                recording_first_audio_monotonic = now
-
-            recording_last_audio_monotonic = now
-            session_id = current_recording_session_id
-            callback_count = recording_callback_chunks
-        else:
+        if not recording:
             return
+        audio_chunks.append(indata.copy())
+        recording_callback_chunks += 1
+        recording_callback_frames += frames
+        recording_last_audio_monotonic = time.monotonic()
+        if recording_first_audio_monotonic is None:
+            recording_first_audio_monotonic = recording_last_audio_monotonic
 
-    if config.DEBUG_LOG_AUDIO_FIRST_CALLBACK and is_first_callback:
-        log(
-            f"Audio callback first chunk: session={session_id} "
-            f"frames={frames} callback_chunks={callback_count}"
-        )
-    elif (
-        config.DEBUG_LOG_AUDIO_EVERY_N_CALLBACKS > 0
-        and callback_count % config.DEBUG_LOG_AUDIO_EVERY_N_CALLBACKS == 0
-    ):
-        log(
-            f"Audio callback heartbeat: session={session_id} "
-            f"frames={frames} callback_chunks={callback_count}"
-        )
+        # Flush bounded diagnostics on stop, never from PortAudio's callback.
+        if len(recording_status_events) < 20:
+            if status:
+                recording_status_events.append(str(status))
+            elif config.DEBUG_LOG_AUDIO_FIRST_CALLBACK and recording_callback_chunks == 1:
+                recording_status_events.append(f"first chunk: frames={frames}")
+            elif (config.DEBUG_LOG_AUDIO_EVERY_N_CALLBACKS > 0
+                  and recording_callback_chunks % config.DEBUG_LOG_AUDIO_EVERY_N_CALLBACKS == 0):
+                recording_status_events.append(f"heartbeat: frames={frames} callback_chunks={recording_callback_chunks}")
 
 
 def audio_is_too_quiet(audio: np.ndarray) -> bool:
     if audio.size == 0:
         return True
 
-    rms = float(np.sqrt(np.mean(np.square(np.asarray(audio, dtype=np.float32)))))
+    samples = np.asarray(audio, dtype=np.float32).reshape(-1)
+    # Accumulate in double precision without allocating a second recording.
+    energy = np.einsum("i,i->", samples, samples, dtype=np.float64)
+    rms = math.sqrt(energy / samples.size)
     log(f"Audio RMS: {rms:.6f}")
 
     return rms < config.MIN_AUDIO_RMS
 
 
 def transcribe_audio(audio: np.ndarray) -> str:
+    global model, active_device
     if model is None:
         raise RuntimeError("Model is not loaded.")
 
@@ -1966,7 +2050,26 @@ def transcribe_audio(audio: np.ndarray) -> str:
         log("Audio too quiet; ignoring.")
         return ""
 
-    segments, _info = model.transcribe(
+    current = model
+    try:
+        return decode_transcript(current, audio)
+    except (RuntimeError, MemoryError) as exc:
+        if active_device != "cuda" or effective_device_mode() != "auto" or not memory_exhausted(exc):
+            raise
+        log_exception("CUDA memory exhausted during transcription. Retrying this recording on CPU", exc)
+
+    # Full speech can need more workspace than the startup probe. Retry the
+    # entire clip, including any segments already yielded before the failure.
+    candidate = make_cpu_model(dict(SETTINGS))
+    text = decode_transcript(candidate, audio)
+    with state_lock:
+        if model is current and effective_device_mode() == "auto" and not shutting_down:
+            model, active_device = candidate, "cpu"
+    return text
+
+
+def decode_transcript(loaded_model: WhisperModel, audio: np.ndarray) -> str:
+    segments, _info = loaded_model.transcribe(
         audio,
         language=effective_language(),
         task="transcribe",
@@ -1991,8 +2094,8 @@ def transcribe_audio(audio: np.ndarray) -> str:
 # Recording flow
 # ---------------------------------------------------------------------
 
-def start_recording(source: str = "unknown") -> None:
-    global recording, audio_chunks, latest_transcript, waiting_for_target_click
+def start_recording(source: str = "unknown") -> bool:
+    global recording, audio_chunks, waiting_for_target_click
     global paste_after_transcription
     global recording_session_counter, current_recording_session_id
     global recording_started_monotonic, recording_callback_chunks
@@ -2001,12 +2104,11 @@ def start_recording(source: str = "unknown") -> None:
     global operation_error
 
     with state_lock:
-        if recording or transcribing or loading:
-            log(f"Ignored start: source={source} already recording or transcribing.")
-            return
-        if model is None or audio_stream is None:
-            operation_error = "Recording is unavailable. Check the model and microphone, then retry initialization."
-            return
+        if recording or transcribing or loading or shutting_down:
+            return False
+        if model is None or not microphone_active():
+            operation_error = operation_error or "Recording is unavailable. Check the model and microphone, then retry initialization."
+            return False
 
         recording_session_counter += 1
         current_recording_session_id = recording_session_counter
@@ -2023,16 +2125,16 @@ def start_recording(source: str = "unknown") -> None:
         recording = True
         session_id = current_recording_session_id
 
-    log(f"Recording started. session={session_id} source={source}")
     set_bubble(config.RECORDING_LABEL, config.RECORDING_BG)
+    log(f"Recording started. session={session_id} source={source}")
+    return True
 
 
 def stop_recording(reason: str = "unknown") -> None:
-    global recording, transcribing, audio_chunks
+    global recording, transcribing, audio_chunks, audio_stream, operation_error
 
     with state_lock:
         if not recording:
-            log(f"Ignored stop: reason={reason} not recording.")
             return
 
         recording = False
@@ -2051,32 +2153,44 @@ def stop_recording(reason: str = "unknown") -> None:
     first_audio_delay = None if started_at is None or first_audio_at is None else first_audio_at - started_at
     last_audio_age = None if last_audio_at is None else stopped_at - last_audio_at
 
-    log(f"Recording stopped. session={session_id} reason={reason} chunks={len(chunks)}")
-    log(
-        recording_stop_diagnostic_summary(
-            session_id=session_id,
-            stop_reason=reason,
-            duration_seconds=duration_seconds,
-            chunks_captured=len(chunks),
-            callback_chunks=callback_chunks,
-            callback_frames=callback_frames,
-            first_audio_delay=first_audio_delay,
-            last_audio_age=last_audio_age,
-            status_events=statuses,
-        )
+    summary = recording_stop_diagnostic_summary(
+        session_id=session_id,
+        stop_reason=reason,
+        duration_seconds=duration_seconds,
+        chunks_captured=len(chunks),
+        callback_chunks=callback_chunks,
+        callback_frames=callback_frames,
+        first_audio_delay=first_audio_delay,
+        last_audio_age=last_audio_age,
+        status_events=statuses,
     )
-    set_bubble(config.TRANSCRIBING_LABEL, config.TRANSCRIBING_BG)
 
-    threading.Thread(
-        target=process_recording,
-        args=(chunks, session_id),
-        daemon=True,
-    ).start()
+    if not chunks and duration_seconds >= config.MIN_AUDIO_SECONDS:
+        with state_lock:
+            stream, audio_stream = audio_stream, None
+        try:
+            if stream is not None:
+                stream.close()
+        except Exception as exc:
+            log_exception("Microphone cleanup failed", exc)
+        with state_lock:
+            transcribing = False
+            operation_error = "No audio received from the microphone. Check the input device and retry recording resources."
+        set_bubble(config.ERROR_LABEL, config.ERROR_BG)
+    else:
+        set_bubble(config.TRANSCRIBING_LABEL, config.TRANSCRIBING_BG)
+        try:
+            threading.Thread(target=process_recording, args=(chunks, session_id), daemon=True).start()
+        except RuntimeError as exc:
+            # Keep the recording if Windows cannot allocate another worker.
+            log_exception("Processing on the current thread after worker startup failed", exc)
+            process_recording(chunks, session_id)
+    log(summary)
 
 
 def process_recording(chunks: List[np.ndarray], session_id: int) -> None:
     global transcribing, latest_transcript, waiting_for_target_click
-    global paste_after_transcription, operation_error
+    global paste_after_transcription, operation_error, history_write_error, pending_clipboard_sequence
     with state_lock:
         if current_recording_session_id != session_id:
             chunks.clear()
@@ -2106,15 +2220,23 @@ def process_recording(chunks: List[np.ndarray], session_id: int) -> None:
     finally:
         chunks.clear()
 
-    with state_lock:
-        if current_recording_session_id != session_id:
-            return
-        transcribing = False
-        should_auto_paste = paste_after_transcription
-        paste_after_transcription = False
-        waiting_for_target_click = bool(text)
-        if text:
-            latest_transcript = text
+    # Serialize publication and append with Clear, without holding the audio lock during I/O.
+    with history_lock:
+        with state_lock:
+            if current_recording_session_id != session_id:
+                return
+            transcribing = False
+            should_auto_paste = paste_after_transcription or config.AUTO_PASTE_WHEN_EDITABLE
+            paste_after_transcription = False
+            waiting_for_target_click = False
+            if text:
+                latest_transcript = text
+        if text and config.SAVE_TRANSCRIPT_HISTORY:
+            try:
+                add_transcript_to_history(text)
+                history_write_error = ""
+            except Exception as exc:
+                history_write_error = f"History could not be saved. {exc}"
 
     if not text:
         set_bubble(config.EMPTY_LABEL, config.EMPTY_BG)
@@ -2122,27 +2244,28 @@ def process_recording(chunks: List[np.ndarray], session_id: int) -> None:
         reset_bubble_if_current(session_id)
         return
 
-    # Text is application output first. Delivery and persistence fail separately.
-    failures = []
-    if config.SAVE_TRANSCRIPT_HISTORY:
-        try:
-            add_transcript_to_history(text)
-        except Exception as exc:
-            failures.append(f"History could not be saved: {exc}")
     with state_lock:
-        if current_recording_session_id != session_id:
+        if shutting_down or current_recording_session_id != session_id:
             return
     try:
-        pyperclip.copy(text)
-    except Exception as exc:
-        failures.append(f"Clipboard unavailable: {exc}. Text retained; try again.")
+        sequence = copy_transcript_for_paste(text)
+    except Exception:
+        sequence = None
     with state_lock:
-        if current_recording_session_id != session_id:
+        if shutting_down or current_recording_session_id != session_id:
             return
-        operation_error = ' '.join(failures)
+        pending_clipboard_sequence = sequence
+        waiting_for_target_click = sequence != 0
+        if sequence is None:
+            operation_error = CLIPBOARD_ERROR
+    if sequence == 0:
+        reset_bubble_if_current(session_id)
+        return
     set_bubble(config.PASTE_READY_LABEL, config.PASTE_READY_BG)
-    if should_auto_paste or (config.AUTO_PASTE_WHEN_EDITABLE and focused_field_is_editable()):
-        paste_after_target_click(expected_session_id=session_id)
+    if should_auto_paste and sequence:
+        target = focused_editable_target()
+        if target is not None:
+            paste_after_target_click(expected_session_id=session_id, target=target)
 
 
 def reset_bubble_if_current(session_id: int) -> None:
@@ -2313,19 +2436,55 @@ def quick_history_preview_lines(
     return lines[:max_lines]
 
 
-def copy_history_text(text: str) -> None:
-    pyperclip.copy(text)
-    log("History transcript copied.")
-    set_bubble(config.PASTED_LABEL, config.PASTED_BG)
+def copy_history_text(text: str, *, close_popover: bool = False) -> None:
+    session_id, revision = current_recording_session_id, history_revision
+    popover = quick_history_popover if close_popover else None
+
+    def finish(copied: bool) -> None:
+        if copied and popover is not None and popover is quick_history_popover:
+            close_quick_history_popover()
+        if recording or transcribing or not delivery_is_current(session_id, revision):
+            return
+        if copied:
+            set_bubble(config.PASTED_LABEL, config.PASTED_BG)
+        else:
+            set_bubble(config.ERROR_LABEL, config.ERROR_BG)
+
+    def copy() -> None:
+        if not delivery_is_current(session_id, revision):
+            return
+        try:
+            pyperclip.copy(text)
+        except Exception:
+            log("Clipboard unavailable. History entry retained.")
+            schedule_on_tk(lambda: finish(False))
+        else:
+            log("History transcript copied.")
+            schedule_on_tk(lambda: finish(True))
+
+    threading.Thread(target=copy, daemon=True).start()
 
 
-def paste_history_text(text: str) -> None:
-    pyperclip.copy(text)
-    threading.Thread(
-        target=paste_text_to_active_target,
-        args=(text,),
-        daemon=True,
-    ).start()
+def paste_history_text(text: str, *, delay_ms: int = 0) -> None:
+    session_id, revision = current_recording_session_id, history_revision
+
+    def paste() -> None:
+        if not delivery_is_current(session_id, revision):
+            return
+        try:
+            sequence = copy_transcript_for_paste(text)
+        except Exception:
+            log("Clipboard unavailable. History entry retained.")
+            set_bubble(config.ERROR_LABEL, config.ERROR_BG)
+            return
+        if sequence:
+            paste_text_to_active_target(text, session_id=session_id, revision=revision, sequence=sequence)
+
+    worker = threading.Thread(target=paste, daemon=True)
+    if delay_ms and root is not None:
+        root.after(delay_ms, worker.start)
+    else:
+        worker.start()
 
 
 def history_panel_layout() -> dict:
@@ -2726,17 +2885,12 @@ def show_full_history_from_quick_popover() -> None:
 
 
 def copy_quick_history_text(text: str) -> None:
-    copy_history_text(text)
-    close_quick_history_popover()
+    copy_history_text(text, close_popover=True)
 
 
 def paste_quick_history_text(text: str) -> None:
     close_quick_history_popover()
-
-    if root is not None:
-        root.after(80, lambda value=text: paste_history_text(value))
-    else:
-        paste_history_text(text)
+    paste_history_text(text, delay_ms=80)
 
 
 def hide_to_tray_from_quick_popover() -> None:
@@ -4033,6 +4187,23 @@ def default_export_dir() -> Path:
     return Path.home() / "Documents"
 
 
+def write_history_export(content: str, text_format: str) -> Path:
+    export_dir = default_export_dir()
+    export_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    extension = settings.export_extension(text_format)
+    number = 1
+    while True:
+        suffix = "" if number == 1 else f"_{number}"
+        path = export_dir / f"dictation_export_{stamp}{suffix}{extension}"
+        try:
+            with path.open("x", encoding="utf-8") as output:
+                output.write(content)
+            return path
+        except FileExistsError:
+            number += 1
+
+
 def export_all_history() -> None:
     entries = list(reversed(load_transcript_history_entries()))  # newest first
     text_format = SETTINGS["text_format"]
@@ -4045,13 +4216,8 @@ def export_all_history() -> None:
         set_bubble(config.READY_LABEL, config.READY_BG)
         return
 
-    export_dir = default_export_dir()
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_path = export_dir / f"dictation_export_{stamp}{settings.export_extension(text_format)}"
-
     try:
-        export_dir.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(content, encoding="utf-8")
+        out_path = write_history_export(content, text_format)
         log(f"Exported {len(entries)} transcripts -> {out_path}")
         set_bubble(config.PASTED_LABEL, config.PASTED_BG)
         time.sleep(config.PASTED_STATE_SECONDS)
@@ -4150,10 +4316,25 @@ def is_valid_hotkey(raw: str) -> bool:
 
 
 def on_hotkey_toggle() -> None:
-    if shutting_down or root is None:
+    if shutting_down or root is None or transcribing or loading:
         return
     # Tk calls from another thread can block the Windows keyboard hook.
-    hotkey_events.put(None)
+    hotkey_events.put((current_recording_session_id, recording))
+
+
+def run_api_hotkeys() -> None:
+    # The hidden API root has no visual work. Sleep until a key actually fires.
+    while (event := hotkey_events.get()) is not None:
+        try:
+            with recording_action_lock:
+                if shutting_down:
+                    return
+                # A stop handled by another control must not turn into a new start.
+                if event != (current_recording_session_id, recording):
+                    continue
+                toggle_recording_from_shortcut()
+        except Exception as exc:
+            log_exception("Shortcut dispatch failed", exc)
 
 
 def drain_hotkey_events() -> None:
@@ -4246,104 +4427,159 @@ def element_is_writable(element, module) -> bool:
             return False
 
 
+def focused_control_id(click_point):
+    from comtypes import client
+
+    module = client.GetModule("UIAutomationCore.dll")
+    automation = client.CreateObject(module.CUIAutomation, interface=module.IUIAutomation)
+    element = automation.GetFocusedElement()
+    if element is None or not element_is_writable(element, module):
+        return None
+    runtime_id = tuple(element.GetRuntimeId())
+    if click_point is not None:
+        clicked = automation.ElementFromPoint(module.tagPOINT(*click_point))
+        if clicked is None or tuple(clicked.GetRuntimeId()) != runtime_id:
+            return None
+    return runtime_id if element.CurrentHasKeyboardFocus else None
+
+
 def focused_editable_target(click_point: Optional[tuple[int, int]] = None):
     """Return window/control identity only when UI Automation proves writability."""
-    if os.name != "nt":
+    if os.name != "nt" or comtypes is None:
         return None
 
     try:
-        import comtypes
-        import comtypes.client
         user32 = ctypes.windll.user32
         user32.GetForegroundWindow.restype = wintypes.HWND
         hwnd = user32.GetForegroundWindow()
         if not hwnd or window_is_app_owned(hwnd):
             return None
-        comtypes.CoInitialize()
+        comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
         try:
-            module = comtypes.client.GetModule("UIAutomationCore.dll")
-            automation = comtypes.client.CreateObject(
-                module.CUIAutomation, interface=module.IUIAutomation
-            )
-            element = automation.GetFocusedElement()
-            if element is None or not element_is_writable(element, module):
-                return None
-            if click_point is not None:
-                clicked = automation.ElementFromPoint(module.tagPOINT(*click_point))
-                if clicked is None or not element_is_writable(clicked, module) or tuple(clicked.GetRuntimeId()) != tuple(element.GetRuntimeId()):
-                    return None
-            return (hwnd, tuple(element.GetRuntimeId()))
+            runtime_id = focused_control_id(click_point)
         finally:
             comtypes.CoUninitialize()
-    except Exception as exc:
+        if runtime_id and user32.GetForegroundWindow() == hwnd:
+            return hwnd, runtime_id
+    except Exception:
         return None
-
-
-def focused_field_is_editable() -> bool:
-    return focused_editable_target() is not None
+    return None
 
 
 # ---------------------------------------------------------------------
 # Paste flow
 # ---------------------------------------------------------------------
 
+CLIPBOARD_ERROR = "Clipboard unavailable. Text retained. Click a writable text field to retry."
+PASTE_ERROR = "Paste was not delivered. Text retained. Click a writable text field to retry."
+AUTO_PASTE_DELAY_SECONDS = 0.04
+
+
+def delivery_is_current(session_id: int, revision: int) -> bool:
+    return not shutting_down and current_recording_session_id == session_id and history_revision == revision
+
+
+def clipboard_sequence() -> int:
+    return ctypes.windll.user32.GetClipboardSequenceNumber()
+
+
+def copy_transcript_for_paste(text: str) -> int:
+    pyperclip.copy(text)
+    # Another app can replace the text between CloseClipboard and this sample.
+    sequence = clipboard_sequence()
+    return sequence if sequence and pyperclip.paste() == text else 0
+
+
 def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
-                               click_point: Optional[tuple[int, int]] = None) -> bool:
+                               click_point: Optional[tuple[int, int]] = None,
+                               target=None, sequence: Optional[int] = None,
+                               revision: Optional[int] = None) -> bool:
+    global pending_clipboard_sequence
     if not text:
         return False
 
     try:
-        target = focused_editable_target(click_point)
+        if session_id is None:
+            session_id = current_recording_session_id
+        if revision is None:
+            revision = history_revision
+        auto_paste = click_point is None and target is not None and sequence is not None
+        before = clipboard_sequence() if sequence is None else sequence
+        if target is None:
+            target = focused_editable_target(click_point)
         if target is None:
             return False
-        time.sleep(config.PASTE_DELAY_SECONDS)
-        if target != focused_editable_target(click_point):
+        time.sleep(AUTO_PASTE_DELAY_SECONDS if auto_paste else config.PASTE_DELAY_SECONDS)
+        if sequence is None and target != focused_editable_target(click_point):
             return False
         with state_lock:
-            if session_id is not None and current_recording_session_id != session_id:
+            if not delivery_is_current(session_id, revision):
                 return False
-        pyperclip.copy(text)
-        if target != focused_editable_target(click_point):
+        if sequence is None:
+            sequence = copy_transcript_for_paste(text) if before == clipboard_sequence() else 0
+            if click_point is not None:
+                with state_lock:
+                    if not delivery_is_current(session_id, revision):
+                        return False
+                    pending_clipboard_sequence = sequence
+        if not sequence or target != focused_editable_target(click_point):
+            return False
+        if clipboard_sequence() != sequence:
             return False
         with state_lock:
-            if session_id is not None and current_recording_session_id != session_id:
+            if not delivery_is_current(session_id, revision):
                 return False
         pyautogui.hotkey("ctrl", "v")
-        log("Pasted.")
-        with state_lock:
-            still_current = session_id is None or current_recording_session_id == session_id
-        if still_current:
-            set_bubble(config.PASTED_LABEL, config.PASTED_BG)
-        time.sleep(config.PASTED_STATE_SECONDS)
-        reset_bubble_if_current(current_recording_session_id if session_id is None else session_id)
-        return True
     except Exception as exc:
         log_exception("Paste failed", exc)
         return False
 
+    # A UI failure after Ctrl+V must never rearm the same paste.
+    try:
+        log("Paste shortcut sent.")
+        with state_lock:
+            still_current = delivery_is_current(session_id, revision)
+        if still_current:
+            set_bubble(config.PASTED_LABEL, config.PASTED_BG)
+            if root is not None:
+                root.after(int(config.PASTED_STATE_SECONDS * 1000), lambda: reset_bubble_if_current(session_id))
+    except Exception as exc:
+        log_exception("Paste feedback failed", exc)
+    return True
+
 
 def paste_after_target_click(*, click_point: Optional[tuple[int, int]] = None,
-                            expected_session_id: Optional[int] = None) -> None:
+                            expected_session_id: Optional[int] = None, target=None) -> None:
     global waiting_for_target_click, operation_error
 
-    if click_point is not None and focused_editable_target(click_point) is None:
-        return
     with state_lock:
         if expected_session_id is not None and current_recording_session_id != expected_session_id:
             return
-        if not waiting_for_target_click or not latest_transcript:
+        if shutting_down or not waiting_for_target_click or not latest_transcript:
             return
         text = latest_transcript
         session_id = current_recording_session_id
+        revision = history_revision
+        sequence = pending_clipboard_sequence
         waiting_for_target_click = False
-        if operation_error.startswith('Paste'):
-            operation_error = ''
-    if not paste_text_to_active_target(text, session_id=session_id, click_point=click_point):
-        with state_lock:
-            if current_recording_session_id != session_id or recording or transcribing:
-                return
-            waiting_for_target_click = True
-            operation_error = "Paste was not delivered. Text retained; click a writable text field to retry."
+    unchanged = sequence is None or sequence == clipboard_sequence()
+    if unchanged and click_point is not None:
+        target = focused_editable_target(click_point)
+    attempted = unchanged and (click_point is None or target is not None)
+    delivered = attempted and paste_text_to_active_target(
+        text, session_id=session_id, click_point=click_point, target=target, sequence=sequence, revision=revision,
+    )
+    with state_lock:
+        if not delivery_is_current(session_id, revision) or recording or transcribing:
+            return
+        sequence = pending_clipboard_sequence
+        replaced = not delivered and sequence is not None and (not sequence or sequence != clipboard_sequence())
+        waiting_for_target_click = not delivered and not replaced
+        if (attempted or replaced) and operation_error in ("", PASTE_ERROR, CLIPBOARD_ERROR):
+            operation_error = PASTE_ERROR if waiting_for_target_click else ""
+    if replaced:
+        reset_bubble_if_current(session_id)
+    elif attempted and not delivered:
         set_bubble(config.PASTE_READY_LABEL, config.PASTE_READY_BG)
 
 
@@ -4410,16 +4646,18 @@ def on_global_mouse_click(x, y, button, pressed) -> None:
     if should_ignore_global_left_click():
         return
 
+    with state_lock:
+        if not waiting_for_target_click:
+            return
+        session_id = current_recording_session_id
     if click_is_inside_bubble(x, y):
         return
 
-    with state_lock:
-        should_paste = waiting_for_target_click
-
-    if not should_paste:
-        return
-
-    threading.Thread(target=paste_after_target_click, kwargs={'click_point': (x, y)}, daemon=True).start()
+    threading.Thread(
+        target=paste_after_target_click,
+        kwargs={"click_point": (x, y), "expected_session_id": session_id},
+        daemon=True,
+    ).start()
 
 
 # ---------------------------------------------------------------------
@@ -4872,7 +5110,15 @@ def initialize_resources(initial_recording: bool = False) -> None:
     try:
         if model is None:
             model = load_model()
-        if audio_stream is None:
+        if not microphone_active():
+            if audio_stream is not None:
+                stale, audio_stream = audio_stream, None
+                try:
+                    stale.close()
+                except Exception as exc:
+                    log_exception("Inactive microphone cleanup failed", exc)
+            import sounddevice as sd
+
             stream = sd.InputStream(
                 samplerate=config.SAMPLE_RATE, channels=config.CHANNELS,
                 dtype="float32", callback=audio_callback,
@@ -4895,13 +5141,14 @@ def initialize_resources(initial_recording: bool = False) -> None:
     finally:
         with state_lock:
             loading = False
-        if initial_recording and model is not None and audio_stream is not None and not shutting_down and root is not None:
+        notify_state_changed()
+        if initial_recording and model is not None and microphone_active() and not shutting_down and root is not None:
             root.after(0, lambda: start_recording(source='startup'))
 
 
 def main(initial_action: str = "run-app") -> None:
     global root, bubble, model, control_stop_event, hotkey_listener, mouse_listener, audio_stream
-    global backend_owner, backend_started_monotonic
+    global backend_owner, backend_started_monotonic, loading
 
     if session_log_file is None:
         initialize_logging()
@@ -4928,9 +5175,13 @@ def main(initial_action: str = "run-app") -> None:
     if python_tray_enabled(initial_action):
         start_tray_icon()
 
+    loading = True
     control_stop_event = start_control_server()
     release_launch_lock()
-    root.after(0, drain_hotkey_events)
+    if visual_shell_enabled(initial_action):
+        root.after(0, drain_hotkey_events)
+    else:
+        threading.Thread(target=run_api_hotkeys, daemon=True).start()
     mouse_listener = mouse.Listener(on_click=on_global_mouse_click)
     mouse_listener.start()
     hotkey_listener = start_hotkey_listener(SETTINGS["hotkey"])
@@ -4967,6 +5218,8 @@ def main(initial_action: str = "run-app") -> None:
 
         if hotkey_listener is not None:
             hotkey_listener.stop()
+        if not visual_shell_enabled(initial_action):
+            hotkey_events.put(None)
 
         stop_tray_icon()
 

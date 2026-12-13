@@ -27,7 +27,9 @@ React interface -> typed bridge -> Tauri command
 
 The browser substitutes a mock bridge. Native has three persistent windows:
 main, bubble and quick history. Python `--api` mode uses a hidden Tk event loop
-for existing scheduling. Python-only launch retains its legacy interface.
+for existing scheduling and a blocking queue for shortcut dispatch. Each
+shortcut carries the session and recording state it observed. A stale stop
+cannot become a new start. Python-only launch retains its legacy interface.
 
 ## Lifecycle and state
 
@@ -37,7 +39,8 @@ and unhealthy backends. Main-window close hides the app. Quit verifies a launch
 identifier and stops only its managed Windows job, which owns descendants from
 process creation. Independent backends survive shell shutdown. Blocking work
 runs outside short manager locks. Native single-instance handling prevents
-another shell from creating an app session.
+another shell from creating an app session. Startup reserves one backend
+operation after the single-instance check and before creating the webviews.
 
 Python owns recording state, settings, models and history. It starts the control
 service before model/microphone initialization and exposes loading, resource
@@ -45,9 +48,20 @@ readiness and distinct failures. Settings patches are serialized; candidate
 models are loaded and warmed before atomic persistence and publication. A
 failed change keeps the previous model/settings. Text publication and history
 persistence precede optional clipboard/paste delivery. Paste workers claim one
-session and check the writable target identity again before injection.
+session and check the writable target identity, history revision and clipboard
+sequence again before injection. A failed clipboard operation preserves the
+text. Manual copying from native views uses the Windows Unicode clipboard.
+
+The model probe runs the feature extractor, encoder and a single decoder step.
+Normal speech keeps the trained input window and decoding options. Auto mode
+can retry CUDA startup with lower-memory weights or fall back to CPU. If a
+full decode exhausts GPU memory in Auto, the same audio is retried on CPU and
+the candidate becomes active only after successful transcription.
 
 Each webview shares one serialized state stream and pauses it while hidden.
+The local bridge can wait up to 1.2 seconds for a newer state revision.
+An action can refresh immediately. Utility windows omit the latest transcript
+from ordinary state reads and request history only when needed.
 History revisions refresh existing pages/popovers. Native visibility and
 appearance events synchronize persistent windows. Browser mode uses local
 storage for appearance and explicitly rejects unavailable filesystem actions.
@@ -64,7 +78,10 @@ An explicit `LOCAL_DICTATION_DATA_DIR` overrides the default data profile for
 isolated development. GPU builds stage pinned CUDA libraries under `build/cuda`
 and package them as installed `cuda/` resources. The x64 frozen backend receives
 that directory and retains DLL search handles. CPU-only builds omit these
-resources; neither variant bundles models or development environments.
+resources. The Python runtime is installed in `_internal/` beside the backend,
+eliminating repeated one-file extraction. The installer hook uses per-file
+compression to keep large GPU builds within NSIS limits. The optional fixed
+WebView2 runtime is separate from both Python and CUDA.
 
 ## Organization
 

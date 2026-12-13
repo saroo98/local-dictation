@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { invoke } from '@tauri-apps/api/core'
-import { watchCurrentWindowVisibility } from '@/tauri/windowControls'
+import { observeWindowVisibility } from '@/tauri/windowControls'
 
 import { isTauriRuntime } from '@/bridge'
 import { BackendStatusContext } from '@/bridge/BackendStatusContext'
@@ -31,28 +30,15 @@ function transitionalStatus(status: BackendStatus['status'], message: string, cu
   }
 }
 
-function nextPollDelay(status: BackendStatus | null, active: boolean): number | null {
-  if (!active) return null
-  if (!status) return 1000
-  if (status.status === 'starting' || status.status === 'stopping') return 1000
-  return 5000
-}
-
-export function BackendStatusProvider({
-  children,
-  autoStartInTauri = isTauriRuntime(),
-}: {
-  children: ReactNode
-  autoStartInTauri?: boolean
-}) {
+export function BackendStatusProvider({ children }: { children: ReactNode }) {
   const bridge = useBridge()
   const [backendStatus, setBackendStatus] = useState<BackendStatus | null>(null)
-  const autoStartAttempted = useRef(false)
+  const [visible, setVisible] = useState(false)
   const statusVersion = useRef(0)
   const statusRead = useRef<Promise<BackendStatus> | null>(null)
   const operation = useRef<Promise<BackendStatus> | null>(null)
   const mounted = useRef(true)
-  const pollingActive = autoStartInTauri || isTauriRuntime()
+  const transitioning = backendStatus?.status === 'starting' || backendStatus?.status === 'stopping'
 
   const refreshBackendStatus = useCallback(async () => {
     if (operation.current) return operation.current.catch(errorStatus)
@@ -91,73 +77,32 @@ export function BackendStatusProvider({
 
   useEffect(() => {
     mounted.current = true
-    let cancelled = false
-    let timer: number | undefined
-    let running = false
-    let nativeVisible: boolean | undefined
-    let visibilityVersion = 0
-    let unlisten: (() => void) | undefined
-    const visible = () => nativeVisible ?? !document.hidden
-
-    async function tick(initial = false) {
-      if (cancelled || running || (!initial && !visible())) return
-      running = true
-      let next = await refreshBackendStatus()
-      if (cancelled) { running = false; return }
-      if (
-        autoStartInTauri &&
-        !autoStartAttempted.current &&
-        next.status === 'not_running'
-      ) {
-        autoStartAttempted.current = true
-        try {
-          next = await startBackend()
-        } catch (error) {
-          next = errorStatus(error)
-        }
-      }
-
-      const delay = nextPollDelay(next, pollingActive)
-      running = false
-      if (delay !== null && visible()) {
-        timer = window.setTimeout(() => {
-          void tick()
-        }, delay)
-      }
-    }
-
-    const refreshWhenVisible = () => {
-      if (timer !== undefined) window.clearTimeout(timer)
-      timer = undefined
-      if (visible()) void tick()
-    }
-    document.addEventListener('visibilitychange', refreshWhenVisible)
-    if (isTauriRuntime()) {
-      void watchCurrentWindowVisibility((visible) => {
-        visibilityVersion += 1
-        nativeVisible = visible
-        refreshWhenVisible()
-      }).then(async (off) => {
-        if (cancelled) { off(); return }
-        unlisten = off
-        try {
-          const version = visibilityVersion
-          const initial = await invoke<boolean>('current_window_visible')
-          if (!cancelled && version === visibilityVersion && typeof initial === 'boolean') { nativeVisible = initial; refreshWhenVisible() }
-        } catch { /* Keep DOM visibility if the native visibility read fails. */ }
-      }).catch(() => undefined)
-    }
-    void tick(true)
-
+    let initial = true
+    const off = observeWindowVisibility((next) => {
+      setVisible(next)
+      // The native shell starts Python once. A stopped backend must stay stopped.
+      if (initial || next) void refreshBackendStatus()
+      initial = false
+    })
     return () => {
       mounted.current = false
-      cancelled = true
       statusVersion.current += 1
-      if (timer !== undefined) window.clearTimeout(timer)
-      unlisten?.()
-      document.removeEventListener('visibilitychange', refreshWhenVisible)
+      off()
     }
-  }, [autoStartInTauri, pollingActive, refreshBackendStatus, startBackend])
+  }, [refreshBackendStatus])
+
+  useEffect(() => {
+    // Finish startup even if main was hidden before the bubble could be restored.
+    if (!isTauriRuntime() || (!visible && !transitioning)) return
+    let cancelled = false
+    const delay = transitioning ? 250 : 5000
+    let timer = window.setTimeout(tick, delay)
+    async function tick() {
+      await refreshBackendStatus()
+      if (!cancelled) timer = window.setTimeout(tick, delay)
+    }
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [refreshBackendStatus, transitioning, visible])
 
   const value = useMemo(
     () => ({

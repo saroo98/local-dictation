@@ -10,7 +10,7 @@ export function RecordButton({ state, onToggle, disabled = false }: { state: App
     <Button
       type="button"
       size="lg"
-      className="h-28 w-28 flex-col rounded-full text-base shadow-xl"
+      className="h-28 w-28 shrink-0 flex-col rounded-full text-base shadow-xl"
       variant={recording ? 'destructive' : 'default'}
       onClick={onToggle}
       disabled={disabled || !state || state.connected === false || Boolean(state.loading || state.transcribing) || state.recording_ready === false}

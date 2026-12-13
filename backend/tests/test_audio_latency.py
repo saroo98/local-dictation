@@ -1,0 +1,115 @@
+import queue
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+import bubble_dictate as app
+
+
+class AudioLatencyTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.multiple(
+            app, root=Mock(), backend_owner='api', shutting_down=False, loading=False,
+            model=object(), audio_stream=Mock(), hotkey_events=queue.SimpleQueue(),
+            recording=False, transcribing=False, waiting_for_target_click=False,
+            paste_after_transcription=False, operation_error='', audio_chunks=[],
+            recording_session_counter=0, current_recording_session_id=0,
+            recording_started_monotonic=None, recording_callback_chunks=0,
+            recording_callback_frames=0, recording_first_audio_monotonic=None,
+            recording_last_audio_monotonic=None, recording_status_events=[],
+        ))
+        self.log = self.enterContext(patch.object(app, 'log'))
+
+    def test_api_hotkey_wakes_without_tk_or_raising_the_hidden_window(self):
+        worker = threading.Thread(target=app.run_api_hotkeys, daemon=True)
+        worker.start()
+        app.on_hotkey_toggle()
+        app.hotkey_events.put(None)
+        worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(app.recording)
+        self.assertEqual(app.root.mock_calls, [])
+
+    def test_hotkey_during_inference_cannot_start_later(self):
+        app.transcribing = True
+        app.on_hotkey_toggle()
+        self.assertTrue(app.hotkey_events.empty())
+
+    def test_delayed_shortcut_stop_cannot_reopen_the_microphone(self):
+        app.start_recording()
+        app.on_hotkey_toggle()
+        with patch.object(app.threading, 'Thread'):
+            app.control_schedule_recording_action('stop-recording')
+        app.transcribing = False
+        app.hotkey_events.put(None)
+        app.run_api_hotkeys()
+        self.assertFalse(app.recording)
+
+    def test_control_does_not_report_a_lost_start_as_accepted(self):
+        with patch.object(app, 'start_recording', return_value=False):
+            with self.assertRaises(ValueError):
+                app.control_schedule_recording_action('start-recording')
+
+    def test_api_control_returns_applied_state_and_delivers_first_block_once(self):
+        block = app.np.full((160, 1), 0.25, dtype='float32')
+        app.audio_callback(block, len(block), None, 'idle')
+        self.assertFalse(app.audio_chunks)
+        self.log.assert_not_called()
+        result = app.control_schedule_recording_action('start-recording')
+        self.assertTrue(result['state']['recording'])
+        self.log.reset_mock()
+        app.audio_callback(block, len(block), None, 'input overflow')
+        self.log.assert_not_called()
+        block.fill(0)
+        app.audio_callback(block, len(block), None, None)
+        with patch.object(app.threading, 'Thread') as thread:
+            result = app.control_schedule_recording_action('stop-recording')
+            thread.return_value.start.assert_called_once()
+            chunks, session_id = thread.call_args.kwargs['args']
+        self.assertTrue(result['state']['transcribing'])
+        self.assertEqual(session_id, app.current_recording_session_id)
+        self.assertEqual(len(chunks), 2)
+        app.np.testing.assert_array_equal(chunks[0], 0.25)
+        app.np.testing.assert_array_equal(chunks[1], 0)
+        self.assertEqual(app.recording_callback_frames, 320)
+        self.assertIn('input overflow', str(self.log.call_args_list))
+        self.assertFalse(app.audio_chunks)
+        self.assertEqual(app.root.mock_calls, [])
+
+    def test_no_callbacks_allows_retry_but_immediate_stop_keeps_the_stream(self):
+        stream = app.audio_stream
+        with patch.object(app.time, 'monotonic', return_value=10), patch.object(app.threading, 'Thread') as worker:
+            app.start_recording()
+            app.stop_recording()
+            self.assertIs(app.audio_stream, stream)
+            stream.close.assert_not_called()
+            app.transcribing = False
+            app.start_recording()
+            app.recording_started_monotonic -= 2
+            app.stop_recording()
+        self.assertIsNone(app.audio_stream)
+        stream.close.assert_called_once()
+        self.assertFalse(app.recording or app.transcribing)
+        self.assertIn('microphone', app.operation_error.lower())
+        self.assertFalse(app.control_state_data()['recording_ready'])
+        worker.return_value.start.assert_called_once()
+
+    def test_worker_start_failure_keeps_audio_and_releases_busy_state(self):
+        block = app.np.full((160, 1), 0.25, dtype='float32')
+        app.start_recording()
+        app.audio_callback(block, len(block), None, None)
+        with (patch.object(app.threading, 'Thread') as worker,
+              patch.object(app, 'transcribe_audio', return_value='') as transcribe,
+              patch.object(app.time, 'sleep')):
+            worker.return_value.start.side_effect = RuntimeError('cannot start new thread')
+            app.stop_recording()
+        transcribe.assert_called_once()
+        app.np.testing.assert_array_equal(transcribe.call_args.args[0], block)
+        self.assertFalse(app.recording or app.transcribing or app.audio_chunks)
+
+    def test_silence_check_is_precise_at_the_minimum_recording_length(self):
+        frames = int(app.config.MIN_AUDIO_SECONDS * app.config.SAMPLE_RATE)
+        for level, quiet in ((0.0, True), (0.99, True), (1.0, False), (1.01, False)):
+            with self.subTest(level=level):
+                samples = app.np.full((frames, 1), level * app.config.MIN_AUDIO_RMS, dtype='float32')
+                self.assertEqual(app.audio_is_too_quiet(samples), quiet)

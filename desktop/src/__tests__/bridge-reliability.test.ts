@@ -13,6 +13,10 @@ const idle = {
   status: 'idle', latestTranscript: 'retained text', activeModel: 'Balanced', activeLanguage: 'English (US)',
 }
 
+function requestedArgs() {
+  return invokeMock.mock.calls.map(([, params]) => JSON.parse(params.request).args)
+}
+
 describe('bridge reliability', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -56,6 +60,113 @@ describe('bridge reliability', () => {
       expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ connected: false, latestTranscript: 'retained text' }))
       await vi.advanceTimersByTimeAsync(750)
       expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ connected: true, status: 'idle' }))
+    } finally { off() }
+  })
+
+  it('waits for changes from the last revision, with one bounded wait for all subscribers', async () => {
+    let wake!: (response: string) => void
+    invokeMock.mockResolvedValueOnce(JSON.stringify({ ok: true, data: { ...idle, state_revision: 0 } }))
+      .mockImplementation(() => new Promise<string>((resolve) => { wake = resolve }))
+    const bridge = createPythonBridge()
+    const listener = vi.fn()
+    const off = [bridge.onState(listener), bridge.onState(vi.fn())]
+    try {
+      await vi.advanceTimersByTimeAsync(25)
+      expect(requestedArgs()).toEqual([{}, { after_revision: 0 }])
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(invokeMock).toHaveBeenCalledTimes(2)
+      wake(JSON.stringify({ ok: true, data: { ...idle, state_revision: 1, status: 'recording', recording: true } }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'recording' }))
+      expect(invokeMock).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(25)
+      expect(requestedArgs().at(-1)).toEqual({ after_revision: 1 })
+    } finally { off.forEach((unsubscribe) => unsubscribe()) }
+  })
+
+  it('uses a fresh snapshot on show and explicit reads while an invalidated wait drains', async () => {
+    let wake!: (response: string) => void
+    const snapshot = JSON.stringify({ ok: true, data: { ...idle, state_revision: 3 } })
+    invokeMock.mockResolvedValueOnce(snapshot)
+      .mockImplementationOnce(() => new Promise<string>((resolve) => { wake = resolve }))
+      .mockResolvedValue(snapshot)
+    const bridge = createPythonBridge()
+    const listener = vi.fn()
+    const off = bridge.onState(listener)
+    try {
+      await vi.advanceTimersByTimeAsync(25)
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(100)
+      Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(50)
+      await Promise.all([bridge.getState(), bridge.getState()])
+      expect(requestedArgs()).toEqual([{}, { after_revision: 3 }, {}, {}])
+      wake(JSON.stringify({ ok: true, data: { ...idle, status: 'recording', state_revision: 2 } }))
+      await vi.advanceTimersByTimeAsync(25)
+      expect(listener).toHaveBeenCalledOnce()
+      expect(requestedArgs()).toEqual([{}, { after_revision: 3 }, {}, {}, { after_revision: 3 }])
+    } finally { off() }
+  })
+
+  it('backs off to plain snapshots after a failed wait or an older backend response', async () => {
+    invokeMock.mockResolvedValueOnce(JSON.stringify({ ok: true, data: { ...idle, state_revision: 2 } }))
+      .mockRejectedValueOnce(new Error('Connection refused'))
+      .mockResolvedValue(JSON.stringify({ ok: true, data: idle }))
+    const off = createPythonBridge().onState(vi.fn())
+    try {
+      await vi.advanceTimersByTimeAsync(25 + 749)
+      expect(requestedArgs()).toEqual([{}, { after_revision: 2 }])
+      await vi.advanceTimersByTimeAsync(750)
+      expect(requestedArgs()).toEqual([{}, { after_revision: 2 }, {}])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(requestedArgs()).toEqual([{}, { after_revision: 2 }, {}, {}])
+    } finally { off() }
+  })
+
+  it('shares duplicate recording actions until acknowledgement and allows the next action', async () => {
+    invokeMock.mockResolvedValue(JSON.stringify({ ok: true, data: { accepted: true } }))
+    const bridge = createPythonBridge()
+    await Promise.all([bridge.startRecording(), bridge.startRecording()])
+    await bridge.stopRecording()
+    await bridge.startRecording()
+    expect(invokeMock.mock.calls.map(([, params]) => JSON.parse(params.request).cmd))
+      .toEqual(['start-recording', 'stop-recording', 'start-recording'])
+  })
+
+  it('publishes the accepted recording snapshot without an extra round trip', async () => {
+    const recording = { ...idle, recording: true, status: 'recording' }
+    invokeMock.mockResolvedValueOnce(JSON.stringify({ ok: true, data: idle }))
+      .mockResolvedValueOnce(JSON.stringify({ ok: true, data: { accepted: true, state: recording } }))
+    const listener = vi.fn()
+    const bridge = createPythonBridge()
+    const off = bridge.onState(listener)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      await bridge.toggleRecording()
+      expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'recording' }))
+      expect(invokeMock).toHaveBeenCalledTimes(2)
+    } finally { off() }
+  })
+
+  it('does not return a stale in-flight snapshot to a reader after an action', async () => {
+    let finish!: (value: string) => void
+    const recording = { ...idle, recording: true, status: 'recording' }
+    invokeMock.mockImplementationOnce(() => new Promise<string>((resolve) => { finish = resolve }))
+      .mockResolvedValueOnce(JSON.stringify({ ok: true, data: { accepted: true } }))
+      .mockResolvedValue(JSON.stringify({ ok: true, data: recording }))
+    const bridge = createPythonBridge()
+    const listener = vi.fn()
+    const off = bridge.onState(listener)
+    try {
+      await bridge.toggleRecording()
+      const next = bridge.getState()
+      finish(JSON.stringify({ ok: true, data: idle }))
+      await expect(next).resolves.toMatchObject({ status: 'recording' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(listener).toHaveBeenCalledOnce()
+      expect(invokeMock).toHaveBeenCalledTimes(3)
     } finally { off() }
   })
 

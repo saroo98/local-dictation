@@ -11,7 +11,11 @@ copy the transcript or paste it into a writable field in another app.
 Transcription runs on your computer using faster-whisper, without a cloud
 speech service or an app account.
 
-**Desktop version: 0.1.2.** [Download the Windows x64 installer](https://github.com/saroo98/local-dictation/releases/download/v0.1.2/Local.Dictation_0.1.2_x64-setup.exe)
+**Current source is 0.2.0.** See the [Windows performance and reliability report](docs/windows-performance.md)
+for launch timings, accuracy checks, packaging changes and test limits.
+Build from source below for these changes.
+
+**Published release 0.1.2** · [Download the Windows x64 installer](https://github.com/saroo98/local-dictation/releases/download/v0.1.2/Local.Dictation_0.1.2_x64-setup.exe)
 or open the [release notes and SHA-256 checksum](https://github.com/saroo98/local-dictation/releases/tag/v0.1.2).
 The installer includes CPU support and NVIDIA CUDA libraries, making the
 download approximately 1.43 GB. Speech models are downloaded separately.
@@ -25,8 +29,9 @@ download approximately 1.43 GB. Speech models are downloaded separately.
   delivery to another app fails.
 - **Local AI models:** choose a built-in Whisper model or add a compatible
   faster-whisper/CTranslate2 model. Downloads require an explicit action.
-- **CPU and NVIDIA CUDA:** automatic mode tries CUDA then CPU; explicit CPU or
-  CUDA modes are also available.
+- **CPU and NVIDIA CUDA** support includes a lower-memory CUDA retry during
+  automatic startup. Auto can retry a recording on CPU if the GPU runs out
+  of memory during recognition. Explicit device selection stays in effect.
 - **History and exports:** keep the last five transcripts locally, copy recent
   entries, or export history as plain text or Markdown.
 - **Appearance and tray:** light, dark and system themes; closing the main
@@ -52,9 +57,11 @@ compatible NVIDIA GPU and driver. CPU mode does not require an NVIDIA GPU.
    Otherwise, click a writable target after transcription. You can also copy
    the completed text from Recording or History.
 
-Right-click the bubble for quick history, Settings and tray controls. Closing
-the main window hides it; use **Quit** in the tray to exit the app and its owned
-backend. A shortcut requested during transcription does not interrupt inference.
+Right-click the bubble for quick history, Settings and tray controls. On the
+Recording page, **Hide to tray** hides every app window. Reopen the app from
+Start or the tray, then use **Show bubble** to bring back the microphone.
+Closing the main window hides just that window. Use **Quit** in the tray to
+exit the app and its owned backend. A shortcut during transcription is ignored.
 
 ## Privacy and offline use
 
@@ -107,18 +114,26 @@ npm run tauri:build
 
 The installer is created under
 `desktop/src-tauri/target/release/bundle/nsis`. Building does not install the app
-or publish a release. CUDA libraries are installed once in `cuda/`, outside the
-sidecar's one-file archive. They make the GPU installer substantially larger;
-neither build variant includes speech models or a development environment.
+or publish a release. Keep the backend executable and its `_internal/` directory
+together. Python libraries and optional `cuda/` files are installed once.
+Speech models and development environments are excluded from both variants.
 
-The build wrapper remaps compiler source paths, checks both executables for
-personal build paths and keeps packaging temporary files in ignored `build/`.
+The build wrapper remaps compiler source paths, checks the executables and
+Python runtime files for personal build paths and keeps packaging temporary
+files in ignored `build/`.
 For a CPU-only installer, use the same wrapper without CUDA resources:
 
 ```powershell
 # repository root
 .\scripts\build-desktop.ps1 -CpuOnly
 ```
+
+The default build uses Microsoft Evergreen WebView2. If Windows cannot load
+that runtime, extract a signed x64 [Microsoft Fixed Version package](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
+so that `desktop/src-tauri/binaries/WebView2/msedgewebview2.exe` exists.
+Run `.\scripts\build-desktop.ps1 -FixedWebView2` from the repository root.
+This adds a private browser runtime and requires rebuilding with new runtime
+versions to receive fixes. See [Microsoft's distribution guidance](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution).
 
 Python resolution is constrained by `backend/requirements-lock.txt`; optional
 CUDA dependencies have their own lock. JavaScript and Rust dependency versions
@@ -143,11 +158,10 @@ cargo fmt --check
 cargo test --locked
 ```
 
-The latest reliability fixes cover bubble visibility updates and nonblocking
-shortcut dispatch. Automated and process-level checks are documented in the
-[verification report](docs/verification.md). Physical bubble clicks and dragging,
-OS shortcut reliability, real dictation/paste and clean-machine installation
-still need interactive acceptance; automated checks do not prove those cases.
+See [the 0.2.0 audit and benchmarks](docs/windows-performance.md) for test
+results and reproduction steps. Live microphone speech, a physical keyboard,
+other display scales and clean-machine installations need separate acceptance.
+The [previous verification report](docs/verification.md) covers 0.1.2.
 
 ## Repository and architecture
 

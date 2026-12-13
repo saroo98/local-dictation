@@ -7,7 +7,7 @@ numpy==2.4.6
 pyperclip==1.11.0
 pyautogui==0.9.54
 pynput==1.8.2
-pillow==12.3.0
+pillow==13.0.0
 pystray==0.19.5
 
 # Windows only. comtypes powers UI Automation (auto-paste into focused chat boxes).

@@ -863,7 +863,9 @@ class GlobalClickSuppressionTests(unittest.TestCase):
 
         self.assertEqual(
             started,
-            [(bubble_dictate.paste_after_target_click, True, {"click_point": (999, 999)})],
+            [(bubble_dictate.paste_after_target_click, True, {
+                "click_point": (999, 999), "expected_session_id": bubble_dictate.current_recording_session_id,
+            })],
         )
 
 
@@ -1530,7 +1532,7 @@ class ModelDownloadTests(unittest.TestCase):
             (repo_dir / "refs" / "main").write_text("abc123", encoding="utf-8")
             (snapshot / "model.bin").write_bytes(b"x")
             for filename in ("config.json", "tokenizer.json", "vocabulary.json"):
-                (snapshot / filename).write_bytes(b"")
+                (snapshot / filename).write_bytes(b"{}")
 
             state = bubble_dictate.model_download_button_state("Fast", cache_root=cache_root)
 

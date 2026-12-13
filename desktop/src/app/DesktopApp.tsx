@@ -1,7 +1,7 @@
 import { AppShell } from '@/components/shell/AppShell'
 import { useAppNavigation } from '@/app/useAppNavigation'
 
-export function DesktopApp() {
+export default function DesktopApp() {
   const navigation = useAppNavigation()
   const Page = navigation.activeRoute.component
 

@@ -43,8 +43,11 @@ $DistDir = Join-Path $BuildRoot "dist"
 $WorkDir = Join-Path $BuildRoot "work"
 $SpecDir = Join-Path $BuildRoot "spec"
 $BinaryDir = Join-Path $RepoRoot "desktop\src-tauri\binaries"
-$BuiltExe = Join-Path $DistDir "local-dictation-backend.exe"
+$BuiltDir = Join-Path $DistDir "local-dictation-backend"
+$BuiltExe = Join-Path $BuiltDir "local-dictation-backend.exe"
+$BuiltRuntime = Join-Path $BuiltDir "_internal"
 $SidecarExe = Join-Path $BinaryDir "local-dictation-backend-$TargetTriple.exe"
+$SidecarRuntime = Join-Path $BinaryDir "_internal"
 $CudaDir = Join-Path $RepoRoot "build\cuda"
 
 $PythonBits = (& $Python -c "import struct; print(struct.calcsize('P') * 8)").Trim()
@@ -52,7 +55,7 @@ if ($LASTEXITCODE -ne 0 -or $PythonBits -ne "64" -or $TargetTriple -ne "x86_64-p
     throw "The packaged app requires matching Windows x64 Python and Rust toolchains."
 }
 
-# CUDA is installed once as resources, outside the one-file extraction path.
+# Keep the optional CUDA libraries separate from the Python runtime.
 New-Item -ItemType Directory -Force -Path $CudaDir | Out-Null
 $ResolvedCudaDir = (Resolve-Path -LiteralPath $CudaDir).Path
 $ResolvedRepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
@@ -96,7 +99,8 @@ Write-Host "Target triple: $TargetTriple"
 & $Python -m PyInstaller `
     --noconfirm `
     --clean `
-    --onefile `
+    --onedir `
+    --noupx `
     --windowed `
     --name local-dictation-backend `
     --icon $Icon `
@@ -110,9 +114,23 @@ if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller failed; the previous sidecar will not be replaced."
 }
 
-if (-not (Test-Path -LiteralPath $BuiltExe)) {
+if (-not (Test-Path -LiteralPath $BuiltExe -PathType Leaf)) {
     throw "PyInstaller did not produce expected executable: $BuiltExe"
 }
+if (-not (Test-Path -LiteralPath (Join-Path $BuiltRuntime "base_library.zip") -PathType Leaf)) {
+    throw "PyInstaller did not produce the expected runtime: $BuiltRuntime"
+}
 
+# Debug runs the staged executable directly. Replace its sibling runtime as a unit
+# so a build cannot include obsolete files from an earlier dependency set.
+if (Test-Path -LiteralPath $SidecarRuntime) {
+    $PreviousRuntime = Get-Item -LiteralPath $SidecarRuntime
+    if (-not $PreviousRuntime.FullName.StartsWith($ResolvedRepoRoot + "\", [StringComparison]::OrdinalIgnoreCase) -or
+        $PreviousRuntime.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing to replace an unexpected sidecar runtime directory."
+    }
+    Remove-Item -LiteralPath $PreviousRuntime.FullName -Recurse -Force
+}
+Copy-Item -LiteralPath $BuiltRuntime -Destination $SidecarRuntime -Recurse
 Copy-Item -LiteralPath $BuiltExe -Destination $SidecarExe -Force
 Write-Host "Backend sidecar written to: $SidecarExe"

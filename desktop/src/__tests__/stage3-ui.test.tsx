@@ -69,7 +69,7 @@ function createTestBridge(overrides: Partial<Bridge> = {}): Bridge {
     copyModelPath: vi.fn(async () => undefined),
     addCustomModel: vi.fn(async () => undefined),
     getState: vi.fn(async () => idleState),
-    onState: vi.fn(() => () => {}),
+    onState: vi.fn((listener: (state: AppState) => void) => { listener(idleState); return () => {} }),
     startRecording: vi.fn(async () => undefined),
     stopRecording: vi.fn(async () => undefined),
     toggleRecording: vi.fn(async () => undefined),
@@ -88,7 +88,7 @@ function renderWithBridge(ui: ReactNode, bridge: Bridge) {
   return render(
     <BridgeContext.Provider value={bridge}>
       <ThemeProvider>
-        <BackendStatusProvider autoStartInTauri={false}>{ui}</BackendStatusProvider>
+        <BackendStatusProvider>{ui}</BackendStatusProvider>
         <Toaster richColors closeButton position="bottom-right" />
       </ThemeProvider>
     </BridgeContext.Provider>,
@@ -96,10 +96,10 @@ function renderWithBridge(ui: ReactNode, bridge: Bridge) {
 }
 
 describe('stage 3 UI behavior', () => {
-  it('shows a recording control error when the local bridge rejects toggle', async () => {
+  it('shows a recording control error when the local bridge rejects start', async () => {
     const user = userEvent.setup()
     const bridge = createTestBridge({
-      toggleRecording: vi.fn(async () => {
+      startRecording: vi.fn(async () => {
         throw new Error('Local Dictation is not running.')
       }),
     })
@@ -120,6 +120,7 @@ describe('stage 3 UI behavior', () => {
 
     renderWithBridge(<HistoryPage />, bridge)
 
+    await screen.findByText('hello')
     await user.click(screen.getByRole('button', { name: /export txt/i }))
 
     expect(await screen.findByText(/Exported to C:\\exports\\history.txt/i)).toBeInTheDocument()

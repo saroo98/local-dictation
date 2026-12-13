@@ -14,6 +14,7 @@ export function TauriBubbleController() {
     if (!isTauriWindowRuntime() || !ready || restored.current) return
     let cancelled = false
     let timer: number | undefined
+    let retryDelay = 1000
     async function restore() {
       try {
         const settings = await bridge.getSettings()
@@ -21,7 +22,9 @@ export function TauriBubbleController() {
         await showBubbleWindow(settings.bubble_position)
         if (!cancelled) restored.current = true
       } catch {
-        if (!cancelled) timer = window.setTimeout(() => { void restore() }, 1000)
+        if (cancelled) return
+        timer = window.setTimeout(() => { void restore() }, retryDelay)
+        retryDelay = Math.min(retryDelay * 2, 15000)
       }
     }
     void restore()

@@ -16,6 +16,7 @@ import { deviceModeChoices, languageChoices, textFormatChoices } from '@/fixture
 import { themeModes, themePresets } from '@/theme/theme-presets'
 import { useTheme } from '@/theme/use-theme'
 import { validHotkey } from '@/lib/hotkey'
+import { orderedModels } from '@/lib/models'
 
 export function SettingsPage() {
   const bridge = useBridge()
@@ -29,11 +30,12 @@ export function SettingsPage() {
   const [saving, setSaving] = useState(false)
   const [browsing, setBrowsing] = useState(false)
   const [modelsError, setModelsError] = useState<string | null>(null)
+  const [modelsRetry, setModelsRetry] = useState(0)
   const patch = useRef<Partial<Settings>>({})
   const savePending = useRef(false)
   const readId = useRef(0)
   const savedTimer = useRef<number | undefined>(undefined)
-  const canRead = backendReady && state?.connected !== false
+  const canRead = backendReady && state !== null && state.connected !== false
   const formDisabled = saving || !canRead || Boolean(state?.loading)
 
   const loadSettings = useCallback(async () => {
@@ -57,14 +59,13 @@ export function SettingsPage() {
 
   useEffect(() => () => { if (savedTimer.current !== undefined) window.clearTimeout(savedTimer.current) }, [])
 
-  const modelOrder = settings?.model_order
-
+  const canReadModels = canRead && settings !== null
   useEffect(() => {
-    if (!modelOrder || !canRead) return undefined
+    if (!canReadModels) return
 
     let cancelled = false
     void bridge
-      .getModels(modelOrder)
+      .getModels('Speed')
       .then((nextModels) => {
         if (!cancelled) { setModels(nextModels); setModelsError(null) }
       })
@@ -75,7 +76,7 @@ export function SettingsPage() {
     return () => {
       cancelled = true
     }
-  }, [bridge, canRead, modelOrder])
+  }, [bridge, canReadModels, modelsRetry])
 
   function edit<K extends keyof Settings>(key: K, value: Settings[K]) {
     if (savePending.current) return
@@ -97,7 +98,7 @@ export function SettingsPage() {
 
   if (!settings) return (
     <div>
-      <PageHeader title="Settings" description={loadError ?? (backendReady ? 'Loading settings...' : 'Waiting for the backend...')} />
+      <PageHeader title="Settings" description={loadError ?? state?.connection_error ?? (canRead ? 'Loading settings...' : 'Waiting for the backend...')} />
       {loadError ? <Button variant="outline" onClick={() => void loadSettings()} disabled={!canRead}>Retry settings</Button> : null}
     </div>
   )
@@ -154,7 +155,7 @@ export function SettingsPage() {
               id="model"
               value={settings.model}
               onValueChange={(model) => edit('model', model)}
-              options={modelOptions(models, settings.model)}
+              options={modelOptions(orderedModels(models, settings.model_order), settings.model)}
             />
           </SettingsField>
           <SettingsField id="model-order" label="Model Order">
@@ -231,7 +232,12 @@ export function SettingsPage() {
           </SettingsField>
         </SettingsSection>
       </fieldset>
-      {modelsError ? <p role="alert" className="mt-3 text-sm text-destructive">{modelsError}</p> : null}
+      {modelsError ? (
+        <div role="alert" className="mt-3 flex items-center gap-3 text-sm">
+          <p className="text-destructive">{modelsError}</p>
+          <Button variant="outline" disabled={!canRead} onClick={() => setModelsRetry((n) => n + 1)}>Retry models</Button>
+        </div>
+      ) : null}
       {saveError ? <p role="alert" className="mt-3 text-sm text-destructive">{saveError}</p> : null}
       <div className="mt-5 flex justify-end gap-3">
         {saved ? <span className="self-center text-sm text-primary">Settings saved</span> : null}
@@ -245,9 +251,7 @@ export function SettingsPage() {
 
 function modelOptions(models: ModelInfo[], currentModel: string) {
   if (models.length === 0) return [{ label: currentModel, value: currentModel }]
-  const source = models
-
-  return source.map((model) => {
+  return models.map((model) => {
     const label = `${model.tier} (${model.size_text})`
     return {
       label,
