@@ -1,4 +1,4 @@
-param([switch]$CpuOnly, [switch]$SkipBackend)
+param([switch]$CpuOnly, [switch]$SkipBackend, [switch]$FixedWebView2)
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
@@ -40,29 +40,51 @@ try {
     if (-not $SkipBackend) {
         & (Join-Path $PSScriptRoot "build-backend-sidecar.ps1") -CpuOnly:$CpuOnly
         if ($LASTEXITCODE -ne 0) { throw "Backend build failed." }
+    } else {
+        $CudaFiles = @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot "build\cuda") -File -Filter '*.dll')
+        if (($CpuOnly -and $CudaFiles.Count) -or (-not $CpuOnly -and -not $CudaFiles.Count)) {
+            throw "Staged CUDA libraries do not match the requested build. Rebuild without -SkipBackend."
+        }
     }
+    $BinaryDir = Join-Path $DesktopRoot "src-tauri\binaries"
+    $RuntimeFiles = @(Get-ChildItem -LiteralPath (Join-Path $BinaryDir "_internal") -File -Recurse -Force)
+    foreach ($RequiredFile in @("base_library.zip", "python3[0-9]*.dll", "ctranslate2.dll", "libportaudio64bit.dll")) {
+        if (-not ($RuntimeFiles.Name -like $RequiredFile)) {
+            throw "Backend runtime missing $RequiredFile. Rebuild the sidecar before packaging."
+        }
+    }
+
     Push-Location -LiteralPath $DesktopRoot
     try {
-        & npm.cmd run tauri -- build
+        $BuildArgs = @("build")
+        if ($FixedWebView2) {
+            $Browser = Join-Path $BinaryDir "WebView2\msedgewebview2.exe"
+            $Signature = Get-AuthenticodeSignature -LiteralPath $Browser
+            if ($Signature.Status -ne "Valid" -or $Signature.SignerCertificate.Subject -notmatch "CN=Microsoft Corporation,") {
+                throw "Expected a signed Microsoft WebView2 fixed runtime in src-tauri\binaries\WebView2."
+            }
+            $BuildArgs += @("--config", "src-tauri/tauri.fixed.conf.json")
+        }
+        & npm.cmd run tauri -- @BuildArgs
         if ($LASTEXITCODE -ne 0) { throw "Desktop build failed." }
     } finally {
         Pop-Location
     }
 
-    # Refuse to publish executables that still contain this machine's paths.
+    # Include the runtime files now shipped separately from the executable.
     $Needles = @($RepoRoot, $OwnerProfile) | Where-Object { $_ }
-    $Executables = @(
+    $Artifacts = @(
         (Join-Path $TargetRoot "release\local-dictation-desktop.exe")
-    ) + @(Get-ChildItem -LiteralPath (Join-Path $DesktopRoot "src-tauri\binaries") -Filter '*.exe' -File | ForEach-Object { $_.FullName })
-    foreach ($Executable in $Executables) {
-        $Bytes = [IO.File]::ReadAllBytes($Executable)
+    ) + @(Get-ChildItem -LiteralPath $BinaryDir -Filter '*.exe' -File | ForEach-Object { $_.FullName }) + $RuntimeFiles.FullName
+    foreach ($Artifact in $Artifacts) {
+        $Bytes = [IO.File]::ReadAllBytes($Artifact)
         $Text = [Text.Encoding]::UTF8.GetString($Bytes)
         $WideText = [Text.Encoding]::Unicode.GetString($Bytes)
         foreach ($Needle in $Needles) {
             foreach ($Variant in @($Needle, $Needle.Replace('\', '/'))) {
                 if ($Text.IndexOf($Variant, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
                     $WideText.IndexOf($Variant, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                    throw "Personal build path found in $([IO.Path]::GetFileName($Executable)). Do not publish this artifact."
+                    throw "Personal build path found in $([IO.Path]::GetFileName($Artifact)). Do not publish this artifact."
                 }
             }
         }
