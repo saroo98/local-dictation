@@ -8,6 +8,20 @@ import { createMockBridge } from '@/bridge/mockBridge'
 import { RecordingPage } from '@/pages/RecordingPage'
 
 describe('recording page', () => {
+  it('distinguishes silence from a freshly copied result', async () => {
+    const bridge = createMockBridge()
+    const state = { ...await bridge.getState(), no_speech: true, latestTranscript: 'Previous result' }
+    vi.spyOn(bridge, 'onState').mockImplementation((listener) => {
+      listener(state)
+      return () => {}
+    })
+    render(<BridgeContext.Provider value={bridge}><RecordingPage /></BridgeContext.Provider>)
+    expect(await screen.findByRole('status')).toHaveTextContent('No speech detected')
+    expect(screen.getByText(/nothing was copied/i)).toBeInTheDocument()
+    expect(screen.getByText('Previous result')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Start recording' })).toBeEnabled()
+  })
+
   it('starts mock recording from the main action', async () => {
     const user = userEvent.setup()
     render(<App />)
