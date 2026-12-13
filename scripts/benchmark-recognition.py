@@ -74,19 +74,36 @@ def timed(function, *args, **kwargs):
     return result, round((perf_counter() - start) * 1000, 3)
 
 
-def benchmark_speech(app, path):
-    """Read local LibriSpeech validation audio. Report scores without saving speech or text."""
+def libri_clips(path):
     import pyarrow.parquet as pq
     from faster_whisper import decode_audio
 
+    for row in pq.read_table(path, columns=["audio", "text"]).to_pylist():
+        yield decode_audio(BytesIO(row["audio"]["bytes"])), row["text"]
+
+
+def wav_clips(folder):
+    """Read a local data.json array with file and text fields. Never execute dataset code."""
+    from faster_whisper import decode_audio
+
+    for row in json.loads((folder / "data.json").read_text(encoding="utf-8")):
+        path = (folder / row["file"]).resolve(strict=True)
+        if not path.is_relative_to(folder.resolve()) or path.suffix.lower() != ".wav":
+            raise ValueError("Expected a WAV file in the corpus folder.")
+        if row.get("sha256") and sha256(path.read_bytes()).hexdigest() != row["sha256"]:
+            raise ValueError("Audio checksum mismatch.")
+        yield decode_audio(str(path)), row["text"]
+
+
+def benchmark_speech(app, clips):
+    """Report scores without saving speech or text."""
     errors = words = 0
     elapsed = []
-    for row in pq.read_table(path, columns=["audio", "text"]).to_pylist():
-        audio = decode_audio(BytesIO(row["audio"]["bytes"]))
+    for audio, reference in clips:
         transcript, ms = timed(app.transcribe_audio, audio)
         elapsed.append(ms)
-        count = len(re.findall(r"\w+", row["text"].casefold()))
-        errors += round(count * word_error_rate(row["text"], transcript))
+        count = len(re.findall(r"\w+", reference.casefold()))
+        errors += round(count * word_error_rate(reference, transcript))
         words += count
     return dict(samples=len(elapsed), reference_words=words, errors=errors,
                 wer=errors / words, median_ms=median(elapsed), times_ms=elapsed)
@@ -108,13 +125,12 @@ def benchmark(args):
 
     if app.config.SAMPLE_RATE != 16000 or not app.config.LOCAL_FILES_ONLY:
         raise RuntimeError("Expected a 16 kHz offline backend.")
+    expected = "Starter English" if args.starter else "Benchmark"
+    custom = [] if args.starter else [{"name": expected, "source": str(args.model.resolve())}]
     app.SETTINGS = app.settings.merge_settings(app.SETTINGS, {
-        "model": "Benchmark",
-        "custom_models": [{"name": "Benchmark", "source": str(args.model.resolve())}],
-        "language": args.language,
-        "device_mode": args.device,
+        "model": expected, "custom_models": custom, "language": args.language, "device_mode": args.device,
     })
-    if app.SETTINGS["model"] != "Benchmark":
+    if app.SETTINGS["model"] != expected:
         raise ValueError("--model must be a complete local faster-whisper snapshot.")
     app.initialize_logging()
     voice, clips = synthetic_speech()
@@ -126,7 +142,7 @@ def benchmark(args):
         (app.model, app.active_device), report["build_ms"] = timed(app.build_model, app.SETTINGS)
     if app.active_device != args.device:
         raise RuntimeError("The backend selected a different device.")
-    report["compute_type"] = app.model.model.compute_type
+    report["compute_type"] = "Moonshine Tiny quantized" if args.starter else app.model.model.compute_type
     for label, audio, digest in clips:
         results = [timed(app.transcribe_audio, audio) for _ in range(args.runs)]
         transcripts, elapsed = zip(*results)
@@ -142,21 +158,28 @@ def benchmark(args):
             "wer": [word_error_rate(PHRASES[label], text) for text in transcripts],
         })
     if args.librispeech:
-        report["librispeech"] = benchmark_speech(app, args.librispeech)
+        report["librispeech"] = benchmark_speech(app, libri_clips(args.librispeech))
+    if args.wav_folder:
+        report["wav_folder"] = benchmark_speech(app, wav_clips(args.wav_folder))
     return report
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", type=Path, default=Path(__file__).resolve().parents[1] / "backend")
-    parser.add_argument("--model", type=Path, required=True, help="Local faster-whisper snapshot directory")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--model", type=Path, help="Local faster-whisper snapshot directory")
+    source.add_argument("--starter", action="store_true", help="Measure the staged offline English starter")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--language", choices=("English (US)", "Auto Detect"), default="English (US)")
     parser.add_argument("--cpu-pair", nargs=2, type=int, metavar=("A", "B"),
                         help="Limit this test process to two logical CPUs and simulate os.cpu_count() == 2 (requires psutil)")
     parser.add_argument("--runs", type=int, default=6, help="Total calls per clip, including the first")
     parser.add_argument("--librispeech", type=Path, help="Optional local validation Parquet (requires pyarrow)")
+    parser.add_argument("--wav-folder", type=Path, help="Optional folder with a reference data.json and WAV files")
     args = parser.parse_args()
+    if args.starter and (args.device != "cpu" or args.language != "English (US)"):
+        parser.error("Starter English requires CPU and English (US).")
     if args.runs < 2:
         parser.error("--runs must be at least 2.")
     if not (args.backend / "bubble_dictate.py").is_file():

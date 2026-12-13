@@ -34,10 +34,12 @@ def require_free_port():
     raise RuntimeError("Another backend is running. Close it first.")
 
 
-def measure(binary, profile, shell, memory):
+def measure(binary, profile, shell, memory, starter=False):
     require_free_port()
     token = uuid.uuid4().hex
     env = dict(os.environ, LOCAL_DICTATION_DATA_DIR=profile, HF_HUB_OFFLINE="1")
+    if starter:
+        env.update(HF_HOME=profile, HF_HUB_CACHE=str(Path(profile) / "empty-cache"))
     if not shell:
         env["LOCAL_DICTATION_LAUNCH_ID"] = token
     first_response = None
@@ -59,7 +61,9 @@ def measure(binary, profile, shell, memory):
             if health["error"]:
                 raise RuntimeError(health["error"])
             if health["recording_ready"]:
-                result = dict(device=health["device"], health_ms=first_response, ready_ms=elapsed)
+                if starter and (health["model"] != "Starter English" or health["device"] != "cpu"):
+                    raise RuntimeError("Empty-cache launch did not use the bundled CPU model.")
+                result = dict(model=health["model"], device=health["device"], health_ms=first_response, ready_ms=elapsed)
                 if memory:
                     import psutil
                     info = psutil.Process(health["pid"]).memory_info()
@@ -85,12 +89,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--shell", action="store_true", help="Launch desktop executable instead of sidecar")
+    parser.add_argument("--starter", action="store_true", help="Use an empty model cache and require offline English readiness")
     parser.add_argument("--memory", action="store_true", help="Include backend working set on Windows (requires psutil)")
     parser.add_argument("--device", choices=["cpu", "cuda", "auto"], default="auto")
     parser.add_argument("--runs", type=int, default=5)
     args = parser.parse_args()
+    if args.starter and args.device == "cuda":
+        parser.error("Starter English requires CPU or Auto.")
     with TemporaryDirectory() as profile:
         Path(profile, "settings.json").write_text(json.dumps({"device_mode": args.device, "hotkey": ""}))
         for run in range(1, args.runs + 1):
-            result = measure(args.binary.resolve(strict=True), profile, args.shell, args.memory)
+            result = measure(args.binary.resolve(strict=True), profile, args.shell, args.memory, args.starter)
             print(json.dumps(dict(launch=run, **result)), flush=True)
