@@ -145,15 +145,16 @@ export function FloatingBubbleSurface() {
 
   async function maybeDrag(event: PointerEvent<HTMLButtonElement>) {
     if (!pointerStart.current || dragStarted.current || event.buttons !== 1) return
-    const deltaX = event.clientX - pointerStart.current.x
-    const deltaY = event.clientY - pointerStart.current.y
+    const grip = pointerStart.current
+    const deltaX = event.clientX - grip.x
+    const deltaY = event.clientY - grip.y
     if (Math.hypot(deltaX, deltaY) < 5) return
 
     dragStarted.current = true
     pointerStart.current = null
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
     try {
-      await startBubbleDrag()
+      await startBubbleDrag(grip)
     } catch {
       toast.error('Could not move the bubble')
     }

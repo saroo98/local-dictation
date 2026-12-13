@@ -45,9 +45,14 @@ export async function quitTauriApp() {
   await invoke('app_quit')
 }
 
-export async function startBubbleDrag() {
+export async function restoreBubbleWindow() {
   if (!isTauriWindowRuntime()) return
-  await getCurrentWindow().startDragging()
+  await invoke('bubble_restore')
+}
+
+export async function startBubbleDrag(grip: { x: number; y: number }) {
+  if (!isTauriWindowRuntime()) return
+  await invoke('bubble_drag', grip)
 }
 
 export async function watchCurrentWindowMoved(onMoved: (position: TauriWindowPosition) => void) {

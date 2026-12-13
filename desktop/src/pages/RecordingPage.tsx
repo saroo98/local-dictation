@@ -1,3 +1,4 @@
+import { CircleDot, PanelBottomClose } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { toast } from 'sonner'
 
@@ -14,7 +15,7 @@ import { PageHeader } from '@/components/shell/PageHeader'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { showMainWindow } from '@/tauri/windowControls'
+import { hideAppToTray, restoreBubbleWindow, showMainWindow } from '@/tauri/windowControls'
 
 export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
   const bridge = useBridge()
@@ -119,6 +120,16 @@ export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
         <RecordingStatusCard state={state} mock={!isLocalBridge} />
       </div>
       <TranscriptPreview text={state?.latestTranscript ?? ''} onOpenHistory={() => navigate('history')} />
+      {runtimeLabel === 'Local bridge' && (
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={() => void restoreBubbleWindow().catch(() => toast.error('Could not show the bubble'))}>
+            <CircleDot /> Show bubble
+          </Button>
+          <Button variant="outline" onClick={() => void hideAppToTray().catch(() => toast.error('Could not hide to tray'))}>
+            <PanelBottomClose /> Hide to tray
+          </Button>
+        </div>
+      )}
       <details open={showPreview} onToggle={(event) => setShowPreview(event.currentTarget.open)}>
         <summary className="cursor-pointer text-sm font-medium text-muted-foreground">Floating bubble and transcript popover preview</summary>
         {showPreview && <div className="mt-3 max-w-md"><BubblePreview entries={entries} /></div>}

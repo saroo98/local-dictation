@@ -17,7 +17,6 @@ import { modelFixtures } from '@/fixtures/models'
 import { ThemeProvider } from '@/theme/theme-provider'
 
 const invokeMock = vi.hoisted(() => vi.fn())
-const startDraggingMock = vi.hoisted(() => vi.fn(async () => undefined))
 const onMovedMock = vi.hoisted(() => vi.fn(async () => () => {}))
 const listenMock = vi.hoisted(() => vi.fn(async () => () => {}))
 
@@ -28,7 +27,6 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({
-    startDragging: startDraggingMock,
     onMoved: onMovedMock,
   }),
 }))
@@ -184,7 +182,7 @@ describe('stage 6 device and Tauri surfaces', () => {
     fireEvent.pointerMove(bubble, { buttons: 1, clientX: 24, clientY: 24 })
     fireEvent.click(bubble)
 
-    await waitFor(() => expect(startDraggingMock).toHaveBeenCalledOnce())
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('bubble_drag', { x: 10, y: 10 }))
     expect(bridge.startRecording).not.toHaveBeenCalled()
     expect(bridge.toggleRecording).not.toHaveBeenCalled()
   })
@@ -260,6 +258,15 @@ describe('stage 6 device and Tauri surfaces', () => {
     expect(await screen.findByText('Starting')).toBeInTheDocument()
     expect(screen.queryByText('Error')).not.toBeInTheDocument()
     expect(bridge.getState).not.toHaveBeenCalled()
+  })
+
+  it('can explicitly restore the bubble after hiding to the tray', async () => {
+    const user = userEvent.setup()
+    renderWithBridge(<RecordingPage />)
+    await user.click(screen.getByRole('button', { name: 'Hide to tray' }))
+    expect(invokeMock).toHaveBeenCalledWith('app_hide_to_tray')
+    await user.click(screen.getByRole('button', { name: 'Show bubble' }))
+    expect(invokeMock).toHaveBeenCalledWith('bubble_restore')
   })
 
   it('keeps the latest transcript accessible without reading history until preview is requested', async () => {

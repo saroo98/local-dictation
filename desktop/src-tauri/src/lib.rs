@@ -779,8 +779,7 @@ fn setup_tray(app: &tauri::App) -> Result<(), String> {
                 let _ = show_main_window_with_route(app, None);
             }
             "show-bubble" => {
-                app.manage(BubbleVisibilityChosen);
-                let _ = show_bubble_window(app, None, None);
+                let _ = bubble_restore(app.clone());
             }
             "hide-bubble" => {
                 let _ = bubble_hide(app.clone());
@@ -1421,6 +1420,40 @@ fn show_bubble_window(
 }
 
 #[tauri::command]
+fn bubble_restore(app: tauri::AppHandle) -> Result<(), String> {
+    app.manage(BubbleVisibilityChosen);
+    show_bubble_window(&app, None, None)
+}
+
+#[tauri::command]
+fn bubble_drag(window: tauri::WebviewWindow, x: f64, y: f64) -> Result<(), String> {
+    if window.label() != BUBBLE_WINDOW_LABEL {
+        return Err("Only the bubble can be dragged.".into());
+    }
+    // A short drag can finish before Windows receives the native drag request.
+    // Account for the movement since pointer-down and retain the original grip.
+    let scale = window.scale_factor().map_err(|error| error.to_string())?;
+    let cursor = window
+        .cursor_position()
+        .map_err(|error| error.to_string())?;
+    let size = physical_window_size(&window)?;
+    let point = WindowPoint::new(
+        (cursor.x - (x * scale).clamp(0., size.width as f64)).round() as i32,
+        (cursor.y - (y * scale).clamp(0., size.height as f64)).round() as i32,
+    );
+    let position = clamp_window_position(
+        point,
+        work_area_for_point(&window, point),
+        size,
+        WINDOW_SAFE_MARGIN,
+    );
+    window
+        .set_position(tauri::PhysicalPosition::new(position.x, position.y))
+        .and_then(|_| window.start_dragging())
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn bubble_hide(app: tauri::AppHandle) -> Result<(), String> {
     hide_windows(&app, &[QUICK_POPOVER_WINDOW_LABEL, BUBBLE_WINDOW_LABEL])
 }
@@ -1654,6 +1687,8 @@ pub fn run() {
             backend_stop,
             backend_restart,
             bubble_show,
+            bubble_restore,
+            bubble_drag,
             bubble_hide,
             quick_popover_show,
             quick_popover_hide,
