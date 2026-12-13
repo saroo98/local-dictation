@@ -72,7 +72,7 @@ export function HistoryPage() {
         {state.history_error} Clear to recover an empty history. The unreadable file will be backed up first.
       </p> : error || !canRead ? (
         <div role="alert" className="mb-4 flex items-center gap-3 text-sm">
-          <p className="text-destructive">{error ?? state?.connection_error ?? 'Waiting for the backend...'}</p>
+          <p className="text-destructive">{error ?? state?.connection_error ?? 'Waiting for dictation…'}</p>
           <Button variant="outline" disabled={!canRead} onClick={refresh}>Retry history</Button>
         </div>
       ) : !loaded ? (

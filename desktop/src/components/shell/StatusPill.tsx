@@ -20,19 +20,11 @@ const statusClasses: Record<AppState['status'], string> = {
 }
 
 const backendLabels: Partial<Record<BackendStatusKind, string>> = {
-  not_running: 'Backend off',
+  not_running: 'Paused',
   starting: 'Starting',
-  unhealthy: 'Backend issue',
+  unhealthy: 'Unavailable',
   stopping: 'Stopping',
-  error: 'Backend error',
-}
-
-const backendClasses: Partial<Record<BackendStatusKind, string>> = {
-  not_running: 'border border-border bg-secondary text-secondary-foreground shadow-sm',
-  starting: 'border border-amber-300/70 bg-amber-100 text-amber-900 shadow-sm dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-200',
-  unhealthy: 'border border-amber-300/70 bg-amber-100 text-amber-900 shadow-sm dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-200',
-  stopping: 'border border-border bg-secondary text-secondary-foreground shadow-sm',
-  error: 'border border-destructive bg-destructive text-destructive-foreground shadow-sm',
+  error: 'Unavailable',
 }
 
 export function StatusPill() {
@@ -42,10 +34,7 @@ export function StatusPill() {
     return (
       <Badge
         variant="secondary"
-        className={cn(
-          'min-w-14 justify-center',
-          backendClasses[backendStatus.status] ?? 'border border-border bg-secondary text-secondary-foreground',
-        )}
+        className="min-w-14 justify-center border border-border bg-secondary text-secondary-foreground"
       >
         {backendLabels[backendStatus.status] ?? backendStatus.status}
       </Badge>
@@ -59,10 +48,10 @@ export function StatusPill() {
       aria-live="polite"
       className={cn(
         'min-w-14 justify-center',
-        state ? statusClasses[state.connected === false ? 'error' : state.status] : 'border border-border bg-secondary text-secondary-foreground',
+        state ? statusClasses[state.connected === false ? 'idle' : state.status] : 'border border-border bg-secondary text-secondary-foreground',
       )}
     >
-      {state?.connected === false ? 'Disconnected' : state?.loading ? 'Loading' : state ? labels[state.status] : 'Loading'}
+      {state?.connected === false ? 'Reconnecting' : state?.loading ? 'Loading' : state ? labels[state.status] : 'Loading'}
     </Badge>
   )
 }

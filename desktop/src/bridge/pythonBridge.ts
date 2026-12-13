@@ -22,10 +22,10 @@ interface BridgeResponse<T> {
   error?: string
 }
 
-const localBridgeUnavailableMessage = 'Local Dictation is not running. Start or retry the backend in Help/About.'
+const localBridgeUnavailableMessage = 'Dictation is unavailable. Open Recording to try again.'
 const stateChanged = 'local-dictation:state-changed'
 const incompatibleLocalBridgeMessage =
-  'Local Dictation is running, but its bridge protocol is incompatible. Close the old Python app, then start the backend from this build.'
+  'Another version of Local Dictation is open. Close it and try again.'
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message
@@ -124,7 +124,7 @@ export function createPythonBridge(): Bridge {
         publish({
           recording: false, transcribing: false, waiting_for_target_click: false,
           status: 'idle', latestTranscript: '', activeModel: '', activeLanguage: '',
-          ...lastState, connected: false, connection_error: errorMessage(error),
+          ...lastState, connected: false, connection_error: 'Reconnecting to dictation…',
         })
       }
       throw error

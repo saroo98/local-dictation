@@ -2,6 +2,7 @@ import { CircleDot, PanelBottomClose } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { toast } from 'sonner'
 
+import { openRelease } from '@/app/useAppUpdates'
 import { getBridgeRuntimeLabel } from '@/bridge'
 import { useBridge } from '@/bridge/bridgeContext'
 import { useHistory } from '@/bridge/useHistory'
@@ -20,16 +21,20 @@ import { hideAppToTray, restoreBubbleWindow, showMainWindow } from '@/tauri/wind
 export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
   const bridge = useBridge()
   const runtimeLabel = getBridgeRuntimeLabel()
-  const { state, backendReady, backendStatus } = useRuntimeState()
+  const { state, backendReady, backendStatus, startBackend } = useRuntimeState()
   const [pending, setPending] = useState(false)
   const [showPreview, setShowPreview] = useState(runtimeLabel !== 'Local bridge')
   const actionPending = useRef(false)
   const isBrowserMockBackend = backendStatus?.health?.backend_owner === 'browser-mock'
   const isLocalBridge = runtimeLabel === 'Local bridge' || (backendStatus !== null && !isBrowserMockBackend)
   const canReadRuntimeState = backendReady && state !== null && state.connected !== false
-  const showBackendAlert = isLocalBridge && backendStatus !== null && !backendReady
-  const showRecordingAlert = !showBackendAlert && state && (
-    state.error || state.connected === false || (state.recording_ready === false && !state.loading)
+  const reconnecting = backendReady && state?.connected === false
+  const preparing = !backendStatus || backendStatus.status === 'starting' || reconnecting
+  const paused = backendStatus?.status === 'not_running'
+  const stopping = backendStatus?.status === 'stopping'
+  const showConnection = !backendReady || reconnecting
+  const showRecordingAlert = !showConnection && state && (
+    state.error || (state.recording_ready === false && !state.loading)
   )
   const recordingDisabled = pending || !canReadRuntimeState
   const { entries } = useHistory(bridge, showPreview && canReadRuntimeState, state?.history_revision)
@@ -61,36 +66,25 @@ export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
     finally { actionPending.current = false; setPending(false) }
   }
 
-  const backendAlertTitle =
-    backendStatus?.status === 'starting'
-      ? 'Backend starting'
-      : backendStatus?.status === 'stopping'
-        ? 'Backend stopping'
-        : backendStatus?.status === 'error' || backendStatus?.status === 'unhealthy'
-          ? 'Backend error'
-          : 'Backend not running'
-
-  const backendAlertDescription =
-    backendStatus?.status === 'starting'
-      ? `${backendStatus.message} You can keep using the rest of the app while it loads.`
-      : `${backendStatus?.message ?? 'Backend not running.'} Open Help/About for backend recovery controls.`
+  async function reconnect() {
+    if (!startBackend || actionPending.current) return
+    actionPending.current = true
+    setPending(true)
+    try { await startBackend() }
+    catch { /* The provider updates the recovery card. */ }
+    finally { actionPending.current = false; setPending(false) }
+  }
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
       {runtimeLabel !== 'Local bridge' && (
         <PageHeader title="Recording" description="Browser review uses the mock bridge. Run inside Tauri with the Python app running for real controls." />
       )}
-      {showBackendAlert ? (
-        <Alert>
-          <AlertTitle>{backendAlertTitle}</AlertTitle>
-          <AlertDescription>{backendAlertDescription}</AlertDescription>
-        </Alert>
-      ) : null}
       {showRecordingAlert ? (
         <Alert>
-          <AlertTitle>{state.connected === false ? 'Backend disconnected' : 'Recording needs attention'}</AlertTitle>
+          <AlertTitle>Recording needs attention</AlertTitle>
           <AlertDescription>
-            {state.connection_error || state.error || 'Recording resources are unavailable. Check Models and your microphone settings.'}
+            {state.error || 'Recording resources are unavailable. Check Models and your microphone settings.'}
             <div className="mt-3 flex flex-wrap gap-2">
               {state.recording_ready === false ? (
                 <Button variant="outline" disabled={pending || state.loading || state.recording || state.transcribing || state.connected === false} onClick={() => void retryResources()}>
@@ -121,7 +115,31 @@ export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
             </div>
           </CardContent>
         </Card>
-        <RecordingStatusCard state={state} mock={!isLocalBridge} />
+        {showConnection ? (
+          <Card className="ld-card-shadow flex items-center">
+            <CardContent className="space-y-3 p-5">
+              {preparing || stopping ? (
+                <p role="status" className="font-medium">
+                  {stopping ? 'Pausing dictation…' : reconnecting || state ? 'Reconnecting to dictation…' : 'Preparing dictation…'}
+                </p>
+              ) : (
+                <>
+                  <p role="status" className="font-medium">{paused ? 'Dictation is paused' : 'Dictation couldn’t start'}</p>
+                  {!paused && <p className="text-sm text-muted-foreground">
+                    {backendStatus.status === 'unhealthy'
+                      ? 'Close any other version of Local Dictation and try again.'
+                      : 'Try again. If the problem continues, reinstall Local Dictation to restore missing files.'}
+                  </p>}
+                  <div className="flex flex-wrap gap-2">
+                    <Button disabled={pending} onClick={() => void reconnect()}>{paused ? 'Resume dictation' : 'Try again'}</Button>
+                    {backendStatus.status === 'error' &&
+                      <Button variant="outline" onClick={() => void openRelease()}>Get installer</Button>}
+                  </div>
+                </>
+              )}
+            </CardContent>
+          </Card>
+        ) : <RecordingStatusCard state={state} mock={!isLocalBridge} />}
       </div>
       <TranscriptPreview text={state?.latestTranscript ?? ''} onOpenHistory={() => navigate('history')} />
       {runtimeLabel === 'Local bridge' && (

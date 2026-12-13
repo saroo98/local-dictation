@@ -105,7 +105,7 @@ export function ModelsPage() {
       </div>
       {error || !canRead ? (
         <div role="alert" className="mb-4 flex items-center gap-3 text-sm">
-          <p className="text-destructive">{error ?? state?.connection_error ?? 'Waiting for the backend...'}</p>
+          <p className="text-destructive">{error ?? state?.connection_error ?? 'Waiting for dictation…'}</p>
           <Button variant="outline" onClick={refresh} disabled={!canRead}>Retry models</Button>
         </div>
       ) : null}

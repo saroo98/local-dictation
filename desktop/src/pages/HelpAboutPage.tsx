@@ -38,10 +38,9 @@ export function HelpAboutPage({ updates }: RoutePageProps) {
       } else {
         next = await stopBackend()
       }
-      if (next.status === 'error' || next.status === 'unhealthy') toast.error(next.message)
-      else toast.success(next.message)
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Backend action failed.')
+      if (next.status === 'error' || next.status === 'unhealthy') toast.error('Dictation is unavailable.')
+    } catch {
+      toast.error('Could not change dictation status.')
     } finally { actionPending.current = false; setPending(false) }
   }
 
@@ -110,45 +109,43 @@ export function HelpAboutPage({ updates }: RoutePageProps) {
         </Card>
         <Card>
           <CardHeader>
-            <CardTitle>Backend</CardTitle>
+            <CardTitle>Speech recognition</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4 text-sm">
-            <div className="rounded-lg border border-border bg-secondary/40 p-3">
-              <p role="status" aria-live="polite" className="font-medium">{backendStatus?.message ?? 'Checking backend status.'}</p>
-              <dl className="mt-3 grid gap-2 text-muted-foreground sm:grid-cols-2">
-                <div>
-                  <dt className="text-xs uppercase tracking-wide">Status</dt>
-                  <dd>{backendStatus?.status ?? 'checking'}</dd>
+            <p>{model ? `${model}${device ? ' · ' + device.toUpperCase() : ''}` : 'Local speech recognition'}</p>
+            <details open={!native}>
+              <summary className="cursor-pointer text-sm text-muted-foreground">Advanced diagnostics</summary>
+              <div className="mt-3 space-y-3">
+                <div className="rounded-lg border border-border bg-secondary/40 p-3">
+                  <p role="status" aria-live="polite" className="font-medium">{backendStatus?.message ?? 'Checking backend status.'}</p>
+                  <dl className="mt-3 grid gap-2 text-muted-foreground sm:grid-cols-2">
+                    <div>
+                      <dt className="text-xs uppercase tracking-wide">Status</dt>
+                      <dd>{backendStatus?.status ?? 'checking'}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs uppercase tracking-wide">Owner</dt>
+                      <dd>{backendStatus?.health?.backend_owner ?? 'unknown'}</dd>
+                    </div>
+                  </dl>
+                  <p className="mt-3 break-all text-xs text-muted-foreground">Log: {backendStatus?.log_path ?? 'C:\\local-dictation\\dictation_debug.log'}</p>
                 </div>
-                <div>
-                  <dt className="text-xs uppercase tracking-wide">Owner</dt>
-                  <dd>{backendStatus?.health?.backend_owner ?? 'unknown'}</dd>
+                {state?.error || state?.connected === false ? <p role="alert" className="text-destructive">{state.connection_error || state.error}</p> : null}
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" disabled={isBrowserMock || backendBusy || backendStatus?.status === 'ready'} onClick={() => void runBackendAction('start')}>
+                    Start backend
+                  </Button>
+                  <Button type="button" variant="outline" disabled={isBrowserMock || backendBusy || !backendStatus?.owned} onClick={() => void runBackendAction('restart')}>
+                    Restart backend
+                  </Button>
+                  <Button type="button" variant="outline" disabled={isBrowserMock || backendBusy || !backendStatus?.owned} onClick={() => void runBackendAction('stop')}>
+                    Stop backend
+                  </Button>
+                  {backendStatus?.status === 'ready' ? <Button type="button" variant="outline" disabled={pending || Boolean(state?.loading || state?.recording || state?.transcribing) || state?.connected === false} onClick={() => void retryResources()}>Retry resources</Button> : null}
                 </div>
-                <div>
-                  <dt className="text-xs uppercase tracking-wide">Model</dt>
-                  <dd>{model ?? 'unknown'}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs uppercase tracking-wide">Device</dt>
-                  <dd>{device ?? 'unknown'}</dd>
-                </div>
-              </dl>
-              <p className="mt-3 break-all text-xs text-muted-foreground">Log: {backendStatus?.log_path ?? 'C:\\local-dictation\\dictation_debug.log'}</p>
-            </div>
-            {state?.error || state?.connected === false ? <p role="alert" className="text-destructive">{state.connection_error || state.error}</p> : null}
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" disabled={isBrowserMock || backendBusy || backendStatus?.status === 'ready'} onClick={() => void runBackendAction('start')}>
-                Start backend
-              </Button>
-              <Button type="button" variant="outline" disabled={isBrowserMock || backendBusy || !backendStatus?.owned} onClick={() => void runBackendAction('restart')}>
-                Restart backend
-              </Button>
-              <Button type="button" variant="outline" disabled={isBrowserMock || backendBusy || !backendStatus?.owned} onClick={() => void runBackendAction('stop')}>
-                Stop backend
-              </Button>
-              {backendStatus?.status === 'ready' ? <Button type="button" variant="outline" disabled={pending || Boolean(state?.loading || state?.recording || state?.transcribing) || state?.connected === false} onClick={() => void retryResources()}>Retry resources</Button> : null}
-            </div>
-            {isBrowserMock ? <p className="text-xs text-muted-foreground">Backend process controls require the Tauri runtime.</p> : null}
+                {isBrowserMock ? <p className="text-xs text-muted-foreground">Backend process controls require the Tauri runtime.</p> : null}
+              </div>
+            </details>
           </CardContent>
         </Card>
       </div>
