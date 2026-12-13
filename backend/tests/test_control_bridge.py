@@ -41,7 +41,7 @@ class FakeControlActions:
         self.calls.append(("list_models", args))
         return self.results["list_models"]
 
-    def get_state(self):
+    def get_state(self, *, include_transcript=True, after_revision=None):
         self.calls.append(("get_state",))
         return self.results["get_state"]
 

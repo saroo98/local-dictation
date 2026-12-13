@@ -117,7 +117,9 @@ class MappingTests(unittest.TestCase):
             (repo_dir / "refs" / "main").write_text("abc123", encoding="utf-8")
             (snapshot / "model.bin").write_bytes(b"x" * 1024)
             for filename in ("config.json", "tokenizer.json", "vocabulary.json"):
-                (snapshot / filename).write_bytes(b"")
+                (snapshot / filename).write_bytes(b"{}")
+            (repo_dir / "blobs").mkdir()
+            (repo_dir / "blobs" / "duplicate").write_bytes(b"x" * 1024)
 
             details = settings.model_tier_details("High Accuracy", cache_root=cache_root)
 
@@ -126,7 +128,21 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(details["repo_id"], "Systran/faster-whisper-large-v3")
         self.assertEqual(details["revision"], "abc123")
         self.assertEqual(details["size_text"], "1 KB")
+        self.assertEqual(details["size_bytes"], 1030)
         self.assertTrue(details["available"])
+
+    def test_partial_downloads_are_not_selectable(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir)
+            for name in ("config.json", "model.bin", "tokenizer.json", "vocabulary.json.incomplete"):
+                (path / name).write_bytes(b"x")
+            self.assertFalse(settings.is_valid_faster_whisper_model_dir(path))
+            (path / "vocabulary.json").touch()
+            self.assertFalse(settings.is_valid_faster_whisper_model_dir(path))
+            (path / "vocabulary.json").write_bytes(b"x")
+            self.assertTrue(settings.is_valid_faster_whisper_model_dir(path))
+            (path / "model.bin").write_bytes(b"")
+            self.assertFalse(settings.is_valid_faster_whisper_model_dir(path))
 
     def test_missing_model_details_mark_tier_unavailable(self):
         with tempfile.TemporaryDirectory() as temp_dir:

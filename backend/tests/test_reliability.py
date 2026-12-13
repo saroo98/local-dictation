@@ -155,7 +155,7 @@ class SettingsTransactionTests(unittest.TestCase):
             (repo / 'refs' / 'main').write_text('revision')
             (snapshot / 'model.bin').write_bytes(b'x')
             self.assertFalse(settings.model_is_available_locally('Fast', path))
-            with patch.object(app.config, 'MODEL_DOWNLOAD_ROOT', str(path)), patch.object(app, 'WhisperModel') as inference:
+            with patch.object(app.config, 'MODEL_DOWNLOAD_ROOT', str(path)), patch('faster_whisper.WhisperModel') as inference:
                 with self.assertRaises(ValueError):
                     app.make_cpu_model({**settings.DEFAULT_SETTINGS, 'model': 'Fast'})
                 inference.assert_not_called()

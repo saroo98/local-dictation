@@ -184,13 +184,14 @@ def is_hugging_face_repo_id(source: str) -> bool:
 
 
 def is_valid_faster_whisper_model_dir(path: Path) -> bool:
+    def populated(file: Path) -> bool:
+        return file.is_file() and file.stat().st_size > 0
+
     try:
-        if not path.is_dir():
-            return False
         required = ["config.json", "model.bin", "tokenizer.json"]
-        if not all((path / filename).exists() for filename in required):
+        if not all(populated(path / filename) for filename in required):
             return False
-        return any(path.glob("vocabulary.*"))
+        return any(populated(path / name) for name in ("vocabulary.json", "vocabulary.txt"))
     except OSError:
         return False
 
@@ -382,7 +383,8 @@ def format_size(num_bytes: int) -> str:
 def model_revision(repo_dir: Path) -> str:
     ref_path = repo_dir / "refs" / "main"
     try:
-        return ref_path.read_text(encoding="utf-8").strip()
+        revision = ref_path.read_text(encoding="utf-8").strip()
+        return revision if re.fullmatch(r"[A-Za-z0-9_-]+", revision) else ""
     except (OSError, UnicodeError):
         return ""
 
@@ -398,14 +400,17 @@ def repo_has_model_files(repo_dir: Path, revision: str) -> bool:
     return is_valid_faster_whisper_model_dir(snapshot_dir)
 
 
-def local_model_path(choice: str, custom_models=None) -> Path:
+def local_model_path(choice: str, custom_models=None, cache_root: Optional[Path] = None) -> Path:
     source = custom_model_source(choice, custom_models)
     if source and not is_hugging_face_repo_id(source):
         path = Path(source)
     else:
-        repo = repo_cache_dir(model_tier_to_repo(choice, custom_models))
-        path = repo_snapshot_dir(repo, model_revision(repo))
-    if not is_valid_faster_whisper_model_dir(path):
+        if not source and choice not in MODEL_CHOICES:
+            raise ValueError(f"Unknown model choice: {choice}")
+        repo = repo_cache_dir(model_tier_to_repo(choice, custom_models), cache_root)
+        revision = model_revision(repo)
+        path = repo_snapshot_dir(repo, revision) if revision else None
+    if path is None or not is_valid_faster_whisper_model_dir(path):
         raise ValueError(f"Model is not completely installed locally: {choice}. Download it from Models.")
     return path
 
@@ -438,9 +443,10 @@ def model_tier_details(
     model_name = model_tier_to_name(tier, custom_models)
     repo_id = model_tier_to_repo(tier, custom_models)
     repo_dir = repo_cache_dir(repo_id, cache_root=cache_root)
-    size_bytes = directory_size_bytes(repo_dir)
     revision = model_revision(repo_dir)
     available = repo_has_model_files(repo_dir, revision)
+    # Count the selected snapshot once, not every old revision and its backing blobs.
+    size_bytes = directory_size_bytes(repo_snapshot_dir(repo_dir, revision)) if available else 0
 
     return {
         "tier": tier,
@@ -462,13 +468,11 @@ def model_is_available_locally(
     cache_root: Optional[Path] = None,
     custom_models: Optional[Sequence[Dict[str, str]]] = None,
 ) -> bool:
-    return bool(
-        model_tier_details(
-            model_choice,
-            cache_root=cache_root,
-            custom_models=custom_models,
-        )["available"]
-    )
+    try:
+        local_model_path(model_choice, custom_models, cache_root)
+        return True
+    except ValueError:
+        return False
 
 
 def model_tier_summary(

@@ -1532,7 +1532,7 @@ class ModelDownloadTests(unittest.TestCase):
             (repo_dir / "refs" / "main").write_text("abc123", encoding="utf-8")
             (snapshot / "model.bin").write_bytes(b"x")
             for filename in ("config.json", "tokenizer.json", "vocabulary.json"):
-                (snapshot / filename).write_bytes(b"")
+                (snapshot / filename).write_bytes(b"{}")
 
             state = bubble_dictate.model_download_button_state("Fast", cache_root=cache_root)
 

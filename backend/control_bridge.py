@@ -30,7 +30,7 @@ class ControlActions(Protocol):
     def list_models(self, args: dict) -> object:
         ...
 
-    def get_state(self) -> object:
+    def get_state(self, *, include_transcript: bool = True, after_revision: int | None = None) -> object:
         ...
 
     def set_settings(self, args: dict) -> object:
@@ -101,7 +101,6 @@ class ControlCommandRouter:
             "retry-resources": self.actions.retry_resources,
             "get-settings": self.actions.get_settings,
             "get-history": self.actions.get_history,
-            "get-state": self.actions.get_state,
             "clear-history": self.actions.clear_history,
         }
         arg_actions: dict[str, Callable[[dict[str, Any]], object]] = {
@@ -115,6 +114,14 @@ class ControlCommandRouter:
             "shutdown-owned-backend": self.actions.shutdown_owned_backend,
         }
 
+        if command == "get-state":
+            include = args.get("include_transcript", True)
+            if not isinstance(include, bool):
+                return self._json_error("include_transcript must be a boolean.")
+            revision = args.get("after_revision")
+            if revision is not None and (type(revision) is not int or revision < 0):
+                return self._json_error("after_revision must be a nonnegative integer.")
+            return self._run(command, lambda: self.actions.get_state(include_transcript=include, after_revision=revision))
         if command in no_arg_actions:
             return self._run(command, no_arg_actions[command])
         if command in arg_actions:
