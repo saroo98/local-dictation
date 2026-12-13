@@ -16,7 +16,11 @@ import { deviceModeChoices, languageChoices, textFormatChoices } from '@/fixture
 import { themeModes, themePresets } from '@/theme/theme-presets'
 import { useTheme } from '@/theme/use-theme'
 import { validHotkey } from '@/lib/hotkey'
-import { orderedModels } from '@/lib/models'
+import { isBundledStarter, orderedModels } from '@/lib/models'
+
+const starterDeviceChoices = deviceModeChoices.map((choice) =>
+  choice.value === 'auto' ? { ...choice, label: 'Auto (CPU)' } : choice,
+)
 
 export function SettingsPage() {
   const bridge = useBridge()
@@ -103,8 +107,17 @@ export function SettingsPage() {
     </div>
   )
 
+  const selectedModel = models.find((model) => model.tier === settings.model)
+  const starter = selectedModel ? isBundledStarter(selectedModel)
+    : settings.model === 'Starter English' && !settings.custom_models.some((item) => item.name === settings.model)
+  const ultra = selectedModel?.tier === 'Ultra Fast English' && selectedModel.source_type === 'builtin' && !selectedModel.custom
+  const incompatible = settings.language !== 'English (US)' && (starter || (ultra && settings.language !== 'Auto Detect'))
+  const unchangedUltra = ultra && settings.model === state?.activeModel && settings.language === state.activeLanguage
+  const incompatibleDevice = starter && settings.device_mode === 'cuda'
+  const saveDisabled = formDisabled || browsing || incompatibleDevice || (incompatible && !unchangedUltra)
+
   async function saveChanges() {
-    if (!settings || savePending.current || formDisabled) return
+    if (!settings || savePending.current || saveDisabled) return
     if (!validHotkey(settings.hotkey)) {
       setSaveError('Invalid shortcut. Use a letter, function or arrow key, such as <ctrl>+<space>.')
       return
@@ -145,7 +158,7 @@ export function SettingsPage() {
           <SettingsField
             id="language"
             label="Input Language"
-            help={settings.language === 'Kurdish' ? 'Whisper uses automatic detection for Kurdish. It may return another language. Review the text before pasting.' : undefined}
+            help={!incompatible && settings.language === 'Kurdish' ? 'Whisper uses automatic detection for Kurdish. It may return another language. Review the text before pasting.' : undefined}
           >
             <SimpleSelect
               id="language"
@@ -157,8 +170,7 @@ export function SettingsPage() {
           <SettingsField
             id="model"
             label="Model"
-            help={state?.recording_ready === false && !state.loading && settings.model === state.activeModel &&
-              models.some((model) => model.tier === settings.model && model.available)
+            help={!incompatible && !incompatibleDevice && state?.recording_ready === false && !state.loading && settings.model === state.activeModel && selectedModel?.available
               ? 'This model is already selected. Choose Retry resources on Models to load it and check your microphone.'
               : undefined}
           >
@@ -169,6 +181,11 @@ export function SettingsPage() {
               options={modelOptions(orderedModels(models, settings.model_order), settings.model)}
             />
           </SettingsField>
+          {incompatible && (
+            <p role="alert" className="text-sm text-destructive">
+              {settings.model} only supports English. Select English (US) or choose a multilingual model.
+            </p>
+          )}
           <SettingsField id="model-order" label="Model Order">
             <SimpleSelect
               id="model-order"
@@ -180,16 +197,21 @@ export function SettingsPage() {
           <SettingsField
             id="device-mode"
             label="Device"
-            help="Auto tries CUDA first, then falls back to CPU. CUDA mode reports an error instead of silently falling back."
+            help={starter ? undefined : 'Auto tries CUDA first, then falls back to CPU. CUDA mode reports an error instead of silently falling back.'}
           >
             <SimpleSelect
               id="device-mode"
               ariaLabel="Device"
               value={settings.device_mode}
               onValueChange={(deviceMode) => edit('device_mode', deviceMode as DeviceMode)}
-              options={deviceModeChoices}
+              options={starter ? starterDeviceChoices : deviceModeChoices}
             />
           </SettingsField>
+          {starter && (
+            <p role={incompatibleDevice ? 'alert' : undefined} className={incompatibleDevice ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>
+              Starter English runs on CPU. Choose Auto or CPU only.
+            </p>
+          )}
         </SettingsSection>
 
         <SettingsSection title="Interface & Output">
@@ -252,7 +274,7 @@ export function SettingsPage() {
       {saveError ? <p role="alert" className="mt-3 text-sm text-destructive">{saveError}</p> : null}
       <div className="mt-5 flex justify-end gap-3">
         {saved ? <span className="self-center text-sm text-primary">Settings saved</span> : null}
-        <Button type="button" disabled={formDisabled || browsing} onClick={() => void saveChanges()}>
+        <Button type="button" disabled={saveDisabled} onClick={() => void saveChanges()}>
           <Save className="h-4 w-4" /> {saving ? 'Saving...' : 'Save changes'}
         </Button>
       </div>
@@ -261,8 +283,7 @@ export function SettingsPage() {
 }
 
 function modelOptions(models: ModelInfo[], currentModel: string) {
-  if (models.length === 0) return [{ label: currentModel, value: currentModel }]
-  return models.map((model) => {
+  const options = models.map((model) => {
     const label = `${model.tier} (${model.size_text})`
     return {
       label,
@@ -271,6 +292,9 @@ function modelOptions(models: ModelInfo[], currentModel: string) {
       selectedContent: <ModelSelectLabel name={model.tier} size={model.size_text} />,
     }
   })
+  if (models.some((model) => model.tier === currentModel)) return options
+  const label = models.length ? `${currentModel} (unavailable)` : currentModel
+  return [{ label, value: currentModel, disabled: true }, ...options]
 }
 
 function ModelSelectLabel({ name, size }: { name: string; size: string }) {

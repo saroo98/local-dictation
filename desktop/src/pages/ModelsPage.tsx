@@ -89,7 +89,7 @@ export function ModelsPage() {
 
   return (
     <div>
-      <PageHeader title="Models" description="Download a speech model or add your own, then select it in Settings." />
+      <PageHeader title="Models" description="Choose an installed model in Settings, download another or add your own." />
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <ModelOrderToggle value={order} onChange={setOrder} />
         {disconnectedFolder && (
