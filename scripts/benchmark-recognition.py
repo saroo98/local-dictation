@@ -125,8 +125,8 @@ def benchmark(args):
 
     if app.config.SAMPLE_RATE != 16000 or not app.config.LOCAL_FILES_ONLY:
         raise RuntimeError("Expected a 16 kHz offline backend.")
-    expected = "Starter English" if args.starter else "Benchmark"
-    custom = [] if args.starter else [{"name": expected, "source": str(args.model.resolve())}]
+    expected = "Starter English" if args.starter else "Turbo Q5" if args.turbo else "Benchmark"
+    custom = [{"name": expected, "source": str(args.model.resolve())}] if args.model else []
     app.SETTINGS = app.settings.merge_settings(app.SETTINGS, {
         "model": expected, "custom_models": custom, "language": args.language, "device_mode": args.device,
     })
@@ -142,7 +142,10 @@ def benchmark(args):
         (app.model, app.active_device), report["build_ms"] = timed(app.build_model, app.SETTINGS)
     if app.active_device != args.device:
         raise RuntimeError("The backend selected a different device.")
-    report["compute_type"] = "Moonshine Tiny quantized" if args.starter else app.model.model.compute_type
+    if args.turbo:
+        report["compute_type"] = "Whisper large-v3-turbo Q5_0"
+    else:
+        report["compute_type"] = "Moonshine Tiny quantized" if args.starter else app.model.model.compute_type
     for label, audio, digest in clips:
         results = [timed(app.transcribe_audio, audio) for _ in range(args.runs)]
         transcripts, elapsed = zip(*results)
@@ -161,6 +164,8 @@ def benchmark(args):
         report["librispeech"] = benchmark_speech(app, libri_clips(args.librispeech))
     if args.wav_folder:
         report["wav_folder"] = benchmark_speech(app, wav_clips(args.wav_folder))
+    if args.turbo:
+        app.model.close()
     return report
 
 
@@ -170,6 +175,7 @@ if __name__ == "__main__":
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--model", type=Path, help="Local faster-whisper snapshot directory")
     source.add_argument("--starter", action="store_true", help="Measure the staged offline English starter")
+    source.add_argument("--turbo", action="store_true", help="Measure the installed NVIDIA Turbo Q5 add-on")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--language", choices=("English (US)", "Auto Detect"), default="English (US)")
     parser.add_argument("--cpu-pair", nargs=2, type=int, metavar=("A", "B"),
@@ -180,6 +186,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.starter and (args.device != "cpu" or args.language != "English (US)"):
         parser.error("Starter English requires CPU and English (US).")
+    if args.turbo and args.device != "cuda":
+        parser.error("Turbo Q5 requires --device cuda.")
     if args.runs < 2:
         parser.error("--runs must be at least 2.")
     if not (args.backend / "bubble_dictate.py").is_file():
