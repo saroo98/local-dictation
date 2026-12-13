@@ -54,6 +54,13 @@ impl WindowPoint {
     fn new(x: i32, y: i32) -> Self {
         Self { x, y }
     }
+
+    fn window_center(self, size: WindowSize) -> Self {
+        Self::new(
+            self.x.saturating_add(size.width / 2),
+            self.y.saturating_add(size.height / 2),
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -632,7 +639,7 @@ fn place_popover_for_bubble(
     margin: i32,
     scale_factor: f64,
 ) -> PopoverPlacement {
-    let bubble_center_x = bubble_position.x + bubble_size.width / 2;
+    let bubble_center_x = bubble_position.window_center(bubble_size).x;
     let gap = (12.0 * scale_factor).round() as i32;
     let above_bubble_y = bubble_position.y - popover_size.height - gap;
     let below_bubble_y = bubble_position.y + bubble_size.height + gap;
@@ -1278,12 +1285,20 @@ fn stop_managed_launch(
     let Some(child) = snapshot.child.as_ref() else {
         return Ok(());
     };
-    if health.is_some_and(|health| snapshot.matches_health(health)) {
+    let matched = health.is_some_and(|health| snapshot.matches_health(health));
+    if matched {
         let request = serde_json::json!({ "cmd": "shutdown-owned-backend", "args": { "launch_id": snapshot.launch_id } }).to_string();
         // Receiver validation is essential if another process has since taken the port.
         let _ = bridge_call_blocking(request);
     }
-    if !wait_for_owned_exit(child, BACKEND_START_POLL * BACKEND_STOP_ATTEMPTS as u32)? {
+    // A launch that never became reachable received no shutdown request.
+    // Preserve the grace period for a previously healthy backend that may still be busy.
+    let grace = if matched || snapshot.reached_health {
+        BACKEND_START_POLL * BACKEND_STOP_ATTEMPTS as u32
+    } else {
+        Duration::ZERO
+    };
+    if !wait_for_owned_exit(child, grace)? {
         child.terminate()?;
         if !wait_for_owned_exit(child, BACKEND_KILL_TIMEOUT)? {
             return Err(
@@ -1465,23 +1480,32 @@ fn bubble_show(app: tauri::AppHandle, x: Option<i32>, y: Option<i32>) -> Result<
     if app.try_state::<BubbleVisibilityChosen>().is_some() {
         return Ok(());
     }
-    show_bubble_window(&app, x, y)
+    let saved = x.zip(y).map(|(x, y)| WindowPoint::new(x, y));
+    show_bubble_window(&app, BubblePosition::Startup(saved))
 }
 
-fn show_bubble_window(
-    app: &tauri::AppHandle,
-    x: Option<i32>,
-    y: Option<i32>,
-) -> Result<(), String> {
+enum BubblePosition {
+    Startup(Option<WindowPoint>),
+    Current,
+}
+
+impl BubblePosition {
+    // Windows may assign an arbitrary initial position to the hidden webview.
+    fn requested(self, current: Option<WindowPoint>) -> Option<WindowPoint> {
+        match self {
+            Self::Startup(saved) => saved,
+            Self::Current => current,
+        }
+    }
+}
+
+fn show_bubble_window(app: &tauri::AppHandle, target: BubblePosition) -> Result<(), String> {
     let bubble = webview_window(app, BUBBLE_WINDOW_LABEL)?;
     let current = bubble
         .outer_position()
         .ok()
         .map(|position| WindowPoint::new(position.x, position.y));
-    let saved = match (x, y) {
-        (Some(x), Some(y)) => Some(WindowPoint::new(x, y)),
-        _ => current,
-    };
+    let saved = target.requested(current);
     let area = saved
         .filter(|point| saved_bubble_position_is_usable(*point))
         .map(|point| work_area_for_point(&bubble, point))
@@ -1505,7 +1529,7 @@ fn show_bubble_window(
 #[tauri::command]
 fn bubble_restore(app: tauri::AppHandle) -> Result<(), String> {
     app.manage(BubbleVisibilityChosen);
-    show_bubble_window(&app, None, None)
+    show_bubble_window(&app, BubblePosition::Current)
 }
 
 #[tauri::command]
@@ -1526,7 +1550,7 @@ fn bubble_drag(window: tauri::WebviewWindow, x: f64, y: f64) -> Result<(), Strin
     );
     let position = clamp_window_position(
         point,
-        work_area_for_point(&window, point),
+        work_area_for_point(&window, point.window_center(size)),
         size,
         WINDOW_SAFE_MARGIN,
     );
@@ -1549,11 +1573,12 @@ fn position_quick_popover(app: &tauri::AppHandle) -> Result<(), String> {
     // A hidden popover may still have the DPI of the previous display.
     let scale = bubble.scale_factor().map_err(|error| error.to_string())?;
     let popover_scale = popover.scale_factor().map_err(|error| error.to_string())?;
+    let size = physical_window_size(&bubble)?;
     let placement = place_popover_for_bubble(
         position,
-        physical_window_size(&bubble)?,
+        size,
         physical_window_size(&popover)?.scaled(scale / popover_scale),
-        work_area_for_point(&bubble, position),
+        work_area_for_point(&bubble, position.window_center(size)),
         WINDOW_SAFE_MARGIN,
         scale,
     );
@@ -1659,7 +1684,7 @@ fn refresh_utility_geometry(window: &tauri::Window) {
                 let point = WindowPoint::new(position.x, position.y);
                 let clamped = clamp_window_position(
                     point,
-                    work_area_for_point(&bubble, point),
+                    work_area_for_point(&bubble, point.window_center(size)),
                     size,
                     WINDOW_SAFE_MARGIN,
                 );
@@ -1867,6 +1892,30 @@ mod tests {
         });
         assert!(reserve_operation(&manager, LifecycleOperation::Start).is_err());
         assert!(reserve_operation(&manager, LifecycleOperation::Quit).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn quitting_before_health_stops_only_the_owned_job_without_a_shutdown_delay() {
+        let independent = windows_native::ManagedTree::test_fixture("worker");
+        let other = parse_backend_health(&health_response(4, Some("independent"))).unwrap();
+        for health in [None, Some(&other)] {
+            let snapshot = BackendManager {
+                child: Some(Arc::new(ManagedBackendChild {
+                    tree: windows_native::ManagedTree::test_fixture("worker"),
+                })),
+                launch_id: Some("starting".into()),
+                quitting: true,
+                ..BackendManager::default()
+            };
+            let manager = Mutex::new(snapshot.clone());
+            let start = Instant::now();
+            stop_managed_launch(&manager, &snapshot, health).unwrap();
+            assert!(start.elapsed() < Duration::from_secs(3));
+            assert!(!snapshot.child.as_ref().unwrap().running().unwrap());
+            assert!(!manager.lock().unwrap().owned());
+            assert!(independent.active_processes().unwrap() > 0);
+        }
     }
 
     #[test]
@@ -2114,13 +2163,20 @@ mod tests {
     fn bubble_position_defaults_and_rejects_hidden_api_root() {
         let area = WorkArea::new(0, 0, 1920, 1080);
         let size = WindowSize::new(56, 56);
+        let current = Some(WindowPoint::new(120, 90));
+        assert_eq!(BubblePosition::Current.requested(current), current);
         for point in [
             None,
             Some(WindowPoint::new(0, 0)),
             Some(WindowPoint::new(-32000, -32000)),
         ] {
             assert_eq!(
-                resolve_bubble_position(point, area, size, 16),
+                resolve_bubble_position(
+                    BubblePosition::Startup(point).requested(current),
+                    area,
+                    size,
+                    16
+                ),
                 WindowPoint::new(1848, 1008)
             );
         }
@@ -2160,6 +2216,21 @@ mod tests {
             ),
             primary
         );
+    }
+
+    #[test]
+    fn a_drag_across_a_monitor_edge_follows_the_bubble_center() {
+        let left = WorkArea::new(-1920, 0, 1920, 1040);
+        let right = WorkArea::new(0, 0, 1920, 1040);
+        for width in [56, 84, 112] {
+            let size = WindowSize::new(width, width);
+            for (offset, expected, x) in [(-1, left, -width - 16), (1, right, 16)] {
+                let point = WindowPoint::new(offset - width / 2, 200);
+                let area = select_work_area(point.window_center(size), &[left, right], left);
+                assert_eq!(area, expected);
+                assert_eq!(clamp_window_position(point, area, size, 16).x, x);
+            }
+        }
     }
 
     #[test]
