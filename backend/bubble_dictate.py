@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import traceback
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -2068,10 +2069,47 @@ def transcribe_audio(audio: np.ndarray) -> str:
     return text
 
 
+def with_shared_first_window(loaded_model: WhisperModel) -> WhisperModel:
+    """Share the first encoder pass between detection and decoding for this call only."""
+    from faster_whisper.audio import pad_or_trim
+
+    # A shallow copy shares the native model. Keep both the temporary hooks and
+    # their encoder output local to one transcription, including lazy segments.
+    decoder = copy(loaded_model)
+    first = None
+
+    def detect_language(*, features, **options):
+        nonlocal first
+        # faster-whisper 1.2.1 excludes the final analysis frame when decoding.
+        window = pad_or_trim(features[..., :-1])
+        encoded = loaded_model.encode(window)
+        first = (window, encoded)
+        scores = loaded_model.model.detect_language(encoded)[0]
+        token, probability = scores[0]
+        # For uncertain short speech keep the original detector's extra frame.
+        if probability < 0.95 and features.shape[-1] <= window.shape[-1]:
+            return loaded_model.detect_language(features=features, **options)
+        return token[2:-2], probability, [(t[2:-2], p) for t, p in scores]
+
+    def encode(window):
+        nonlocal first
+        cached, first = first, None
+        if cached is not None and np.array_equal(window, cached[0]):
+            return cached[1]
+        return loaded_model.encode(window)
+
+    decoder.detect_language = detect_language
+    decoder.encode = encode
+    return decoder
+
+
 def decode_transcript(loaded_model: WhisperModel, audio: np.ndarray) -> str:
+    language = effective_language()
+    if language is None and loaded_model.model.is_multilingual:
+        loaded_model = with_shared_first_window(loaded_model)
     segments, _info = loaded_model.transcribe(
         audio,
-        language=effective_language(),
+        language=language,
         task="transcribe",
         beam_size=1,
         best_of=1,

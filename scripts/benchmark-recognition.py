@@ -111,14 +111,14 @@ def benchmark(args):
     app.SETTINGS = app.settings.merge_settings(app.SETTINGS, {
         "model": "Benchmark",
         "custom_models": [{"name": "Benchmark", "source": str(args.model.resolve())}],
-        "language": "English (US)",
+        "language": args.language,
         "device_mode": args.device,
     })
     if app.SETTINGS["model"] != "Benchmark":
         raise ValueError("--model must be a complete local faster-whisper snapshot.")
     app.initialize_logging()
     voice, clips = synthetic_speech()
-    report = {"voice": voice, "device": args.device, "runs": args.runs, "clips": []}
+    report = {"voice": voice, "device": args.device, "language": args.language, "runs": args.runs, "clips": []}
     with (
         measure_stage(app, f"make_{args.device}_model", report, "construction_ms"),
         measure_stage(app, "warm_up_model", report, "warmup_ms"),
@@ -151,6 +151,7 @@ if __name__ == "__main__":
     parser.add_argument("--backend", type=Path, default=Path(__file__).resolve().parents[1] / "backend")
     parser.add_argument("--model", type=Path, required=True, help="Local faster-whisper snapshot directory")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--language", choices=("English (US)", "Auto Detect"), default="English (US)")
     parser.add_argument("--cpu-pair", nargs=2, type=int, metavar=("A", "B"),
                         help="Limit this test process to two logical CPUs and simulate os.cpu_count() == 2 (requires psutil)")
     parser.add_argument("--runs", type=int, default=6, help="Total calls per clip, including the first")
