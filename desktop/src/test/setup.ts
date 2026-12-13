@@ -1,4 +1,8 @@
+/// <reference types="vitest/jsdom" />
 import '@testing-library/jest-dom/vitest'
+
+// Node's own localStorage can shadow jsdom's storage and require a disk file.
+vi.stubGlobal('localStorage', jsdom.window.localStorage)
 
 Object.defineProperty(navigator, 'clipboard', {
   configurable: true,
