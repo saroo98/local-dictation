@@ -90,7 +90,11 @@ export function createMockBridge(): Bridge {
     async getHistory() { return history.map((entry) => ({ ...entry })) },
     async clearHistory() {
       history = []
-      emit({ ...state, latestTranscript: '', history_revision: (state.history_revision ?? 0) + 1 })
+      emit({
+        ...state, latestTranscript: '', waiting_for_target_click: false,
+        status: state.status === 'paste-ready' ? 'idle' : state.status,
+        history_revision: (state.history_revision ?? 0) + 1,
+      })
     },
     async exportHistory() { throw new Error(nativeOnly) },
     async getModels(order: ModelOrder) {

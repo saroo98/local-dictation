@@ -63,6 +63,24 @@ describe('bridge reliability', () => {
     } finally { off() }
   })
 
+  it.each([true, false])('discards cached paste data only for a successful Clear before disconnect (ok=%s)', async (ok) => {
+    const pending = { ...idle, waiting_for_target_click: true, status: 'paste-ready' }
+    invokeMock.mockResolvedValueOnce(JSON.stringify({ ok: true, data: pending }))
+      .mockResolvedValueOnce(JSON.stringify({ ok, data: [], error: 'Clear failed' }))
+      .mockRejectedValueOnce(new Error('Connection refused'))
+    const bridge = createPythonBridge()
+    const listener = vi.fn()
+    const off = bridge.onState(listener)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      if (ok) await bridge.clearHistory()
+      else await expect(bridge.clearHistory()).rejects.toThrow('Clear failed')
+      await vi.advanceTimersByTimeAsync(0)
+      const expected = ok ? { ...idle, latestTranscript: '' } : pending
+      expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ ...expected, connected: false }))
+    } finally { off() }
+  })
+
   it('waits for changes from the last revision, with one bounded wait for all subscribers', async () => {
     let wake!: (response: string) => void
     invokeMock.mockResolvedValueOnce(JSON.stringify({ ok: true, data: { ...idle, state_revision: 0 } }))
@@ -205,6 +223,18 @@ describe('bridge reliability', () => {
     await expect(bridge.startRecording()).rejects.toThrow(/busy|transcrib/i)
     await vi.advanceTimersByTimeAsync(1600)
     expect((await bridge.getState()).history_revision).toBe(1)
+  })
+
+  it('clears pending paste in the browser mock and leaves an active recording alone', async () => {
+    const bridge = createMockBridge()
+    await bridge.startRecording()
+    await bridge.clearHistory()
+    await expect(bridge.getState()).resolves.toMatchObject({ recording: true, status: 'recording' })
+    await bridge.stopRecording()
+    await vi.advanceTimersByTimeAsync(1500)
+    await expect(bridge.getState()).resolves.toMatchObject({ status: 'paste-ready' })
+    await bridge.clearHistory()
+    await expect(bridge.getState()).resolves.toMatchObject({ status: 'idle', latestTranscript: '', waiting_for_target_click: false })
   })
 
   it('rejects unsupported browser filesystem actions and resolves custom model paths', async () => {

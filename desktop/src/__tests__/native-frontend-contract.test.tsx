@@ -6,7 +6,7 @@ import { BridgeContext } from '@/bridge/bridgeContext'
 import { BackendStatusContext, type BackendStatusContextValue } from '@/bridge/BackendStatusContext'
 import { createMockBridge } from '@/bridge/mockBridge'
 import { createPythonBridge } from '@/bridge/pythonBridge'
-import type { BackendStatus } from '@/bridge/types'
+import type { AppState, BackendStatus } from '@/bridge/types'
 import { TauriBubbleController } from '@/components/dictation/TauriBubbleController'
 import { FloatingBubbleSurface } from '@/components/dictation/FloatingBubbleSurface'
 import { QuickHistoryPopoverSurface } from '@/components/dictation/QuickHistoryPopoverSurface'
@@ -134,6 +134,55 @@ describe('native frontend contracts with controlled native calls', () => {
     await act(async () => { move({ payload: { x: 100, y: 200 } }); move({ payload: { x: 110, y: 220 } }); await vi.advanceTimersByTimeAsync(351) })
     expect(save).toHaveBeenCalledExactlyOnceWith({ bubble_position: [110, 220] })
     expect(read).not.toHaveBeenCalled()
+  })
+
+  it.each([{ loading: true }, { connected: false }, { settings_error: 'Unavailable' }])(
+    'holds the newest move without retry timers until ready and visible (%o)', async (blocked) => {
+      vi.useFakeTimers()
+      const bridge = createMockBridge()
+      const ready = await bridge.getState()
+      let notify!: (state: AppState) => void
+      vi.spyOn(bridge, 'onState').mockImplementation((listener) => {
+        notify = listener
+        listener({ ...ready, ...blocked })
+        return () => {}
+      })
+      const save = vi.spyOn(bridge, 'saveSettings')
+      render(<BridgeContext.Provider value={bridge}><FloatingBubbleSurface /></BridgeContext.Provider>)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      const move = movedMock.mock.calls[0][0]
+      move({ payload: { x: 100, y: 200 } })
+      move({ payload: { x: 105, y: 205 } })
+      await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+      expect(vi.getTimerCount()).toBe(0)
+      const visibility = handlers.get('local-dictation:window-visibility')!
+      visibility({ payload: false })
+      await act(() => notify(ready))
+      await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+      expect(save).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+      visibility({ payload: true })
+      await act(async () => { await vi.advanceTimersByTimeAsync(351) })
+      expect(save).toHaveBeenCalledExactlyOnceWith({ bubble_position: [105, 205] })
+    },
+  )
+
+  it('pauses a failed position save when hidden and retries on show', async () => {
+    vi.useFakeTimers()
+    const bridge = createMockBridge()
+    const save = vi.spyOn(bridge, 'saveSettings').mockRejectedValueOnce(new Error('Busy'))
+    render(<BridgeContext.Provider value={bridge}><FloatingBubbleSurface /></BridgeContext.Provider>)
+    movedMock.mock.calls[0][0]({ payload: { x: 100, y: 200 } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(351) })
+    const visibility = handlers.get('local-dictation:window-visibility')!
+    visibility({ payload: false })
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
+    expect(save).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+    visibility({ payload: true })
+    await act(async () => { await vi.advanceTimersByTimeAsync(351) })
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save).toHaveBeenLastCalledWith({ bubble_position: [100, 200] })
   })
 
   it('repositions the popover during a drag without rereading history until the next show', async () => {

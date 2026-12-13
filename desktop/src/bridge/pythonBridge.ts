@@ -188,6 +188,15 @@ export function createPythonBridge(): Bridge {
     let state: AppState | undefined
     try {
       const response = await callPython<T>(cmd, args)
+      // A confirmed clear must survive a failed refresh or a hidden window.
+      if (cmd === 'clear-history' && lastState) {
+        const historyError = lastState.history_error && lastState.error === lastState.history_error
+        publish({
+            ...lastState, latestTranscript: '', waiting_for_target_click: false, history_error: '', no_speech: false,
+          error: historyError ? '' : lastState.error,
+          status: lastState.status === 'paste-ready' || (lastState.status === 'error' && historyError) ? 'idle' : lastState.status,
+        })
+      }
       if (version === stateVersion) state = snapshot?.(response)
       if (label) void emit(stateChanged, label).catch(() => undefined)
       return response
