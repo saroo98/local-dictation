@@ -863,7 +863,9 @@ class GlobalClickSuppressionTests(unittest.TestCase):
 
         self.assertEqual(
             started,
-            [(bubble_dictate.paste_after_target_click, True, {"click_point": (999, 999)})],
+            [(bubble_dictate.paste_after_target_click, True, {
+                "click_point": (999, 999), "expected_session_id": bubble_dictate.current_recording_session_id,
+            })],
         )
 
 

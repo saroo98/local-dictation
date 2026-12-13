@@ -79,6 +79,12 @@ import tkinter.ttk as ttk
 from faster_whisper import WhisperModel
 from pynput import keyboard, mouse
 
+# comtypes initializes the importing thread. Keep worker apartments independent.
+try:
+    import comtypes
+except (ImportError, OSError):
+    comtypes = None
+
 try:
     import pystray
 except Exception as exc:  # pragma: no cover - depends on local environment
@@ -107,6 +113,8 @@ recording = False
 transcribing = False
 waiting_for_target_click = False
 paste_after_transcription = False
+# None permits a retry after a busy clipboard. Zero means ownership could not be verified.
+pending_clipboard_sequence: Optional[int] = None
 
 audio_chunks: List[np.ndarray] = []
 latest_transcript: Optional[str] = None
@@ -117,6 +125,7 @@ loading = False
 operation_error = ""
 history_lock = threading.RLock()
 history_revision = 0
+history_write_error = ""
 settings_operation_lock = threading.Lock()
 
 root: Optional[tk.Tk] = None
@@ -1024,7 +1033,8 @@ def control_state_data() -> dict:
         is_waiting = waiting_for_target_click
         transcript = latest_transcript or ""
         is_loading = loading
-        error = operation_error or persistence.read_errors.get(config.SETTINGS_FILE, "") or persistence.read_errors.get(config.TRANSCRIPT_HISTORY_FILE, "")
+        error = " ".join(filter(None, (operation_error, history_write_error)))
+        error = error or persistence.read_errors.get(config.SETTINGS_FILE, "") or persistence.read_errors.get(config.TRANSCRIPT_HISTORY_FILE, "")
 
     return {
         "recording": is_recording,
@@ -1204,11 +1214,23 @@ def control_schedule_recording_action(command: str) -> dict:
 
 
 def control_clear_history() -> List[dict]:
-    global history_revision
+    global history_revision, history_write_error, latest_transcript, waiting_for_target_click
+    global current_recording_session_id, operation_error, pending_clipboard_sequence
     history_path = config.TRANSCRIPT_HISTORY_FILE
     with history_lock:
         persistence.atomic_write_json(history_path, [], recover=True)
-        history_revision += 1
+        with state_lock:
+            history_revision += 1
+            history_write_error = ""
+            latest_transcript = None
+            waiting_for_target_click = False
+            pending_clipboard_sequence = None
+            if not recording and not transcribing:
+                current_recording_session_id = 0  # Invalidate queued delivery of the cleared result.
+            if operation_error in (CLIPBOARD_ERROR, PASTE_ERROR):
+                operation_error = ""
+    if visual_shell_enabled(backend_owner):
+        schedule_on_tk(redraw_bubble_current_state)
     log("Transcript history cleared from local bridge.")
     return []
 
@@ -1227,11 +1249,7 @@ def control_export_history(args: dict) -> str:
     if not content:
         raise ValueError("No history to export.")
 
-    export_dir = default_export_dir()
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_path = export_dir / f"dictation_export_{stamp}{settings.export_extension(text_format)}"
-    export_dir.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(content, encoding="utf-8")
+    out_path = write_history_export(content, text_format)
     log(f"Exported {len(entries)} transcripts from local bridge -> {out_path}")
     return str(out_path)
 
@@ -2076,7 +2094,7 @@ def stop_recording(reason: str = "unknown") -> None:
 
 def process_recording(chunks: List[np.ndarray], session_id: int) -> None:
     global transcribing, latest_transcript, waiting_for_target_click
-    global paste_after_transcription, operation_error
+    global paste_after_transcription, operation_error, history_write_error, pending_clipboard_sequence
     with state_lock:
         if current_recording_session_id != session_id:
             chunks.clear()
@@ -2106,15 +2124,23 @@ def process_recording(chunks: List[np.ndarray], session_id: int) -> None:
     finally:
         chunks.clear()
 
-    with state_lock:
-        if current_recording_session_id != session_id:
-            return
-        transcribing = False
-        should_auto_paste = paste_after_transcription
-        paste_after_transcription = False
-        waiting_for_target_click = bool(text)
-        if text:
-            latest_transcript = text
+    # Serialize publication and append with Clear, without holding the audio lock during I/O.
+    with history_lock:
+        with state_lock:
+            if current_recording_session_id != session_id:
+                return
+            transcribing = False
+            should_auto_paste = paste_after_transcription or config.AUTO_PASTE_WHEN_EDITABLE
+            paste_after_transcription = False
+            waiting_for_target_click = False
+            if text:
+                latest_transcript = text
+        if text and config.SAVE_TRANSCRIPT_HISTORY:
+            try:
+                add_transcript_to_history(text)
+                history_write_error = ""
+            except Exception as exc:
+                history_write_error = f"History could not be saved. {exc}"
 
     if not text:
         set_bubble(config.EMPTY_LABEL, config.EMPTY_BG)
@@ -2122,27 +2148,28 @@ def process_recording(chunks: List[np.ndarray], session_id: int) -> None:
         reset_bubble_if_current(session_id)
         return
 
-    # Text is application output first. Delivery and persistence fail separately.
-    failures = []
-    if config.SAVE_TRANSCRIPT_HISTORY:
-        try:
-            add_transcript_to_history(text)
-        except Exception as exc:
-            failures.append(f"History could not be saved: {exc}")
     with state_lock:
-        if current_recording_session_id != session_id:
+        if shutting_down or current_recording_session_id != session_id:
             return
     try:
-        pyperclip.copy(text)
-    except Exception as exc:
-        failures.append(f"Clipboard unavailable: {exc}. Text retained; try again.")
+        sequence = copy_transcript_for_paste(text)
+    except Exception:
+        sequence = None
     with state_lock:
-        if current_recording_session_id != session_id:
+        if shutting_down or current_recording_session_id != session_id:
             return
-        operation_error = ' '.join(failures)
+        pending_clipboard_sequence = sequence
+        waiting_for_target_click = sequence != 0
+        if sequence is None:
+            operation_error = CLIPBOARD_ERROR
+    if sequence == 0:
+        reset_bubble_if_current(session_id)
+        return
     set_bubble(config.PASTE_READY_LABEL, config.PASTE_READY_BG)
-    if should_auto_paste or (config.AUTO_PASTE_WHEN_EDITABLE and focused_field_is_editable()):
-        paste_after_target_click(expected_session_id=session_id)
+    if should_auto_paste and sequence:
+        target = focused_editable_target()
+        if target is not None:
+            paste_after_target_click(expected_session_id=session_id, target=target)
 
 
 def reset_bubble_if_current(session_id: int) -> None:
@@ -2313,19 +2340,55 @@ def quick_history_preview_lines(
     return lines[:max_lines]
 
 
-def copy_history_text(text: str) -> None:
-    pyperclip.copy(text)
-    log("History transcript copied.")
-    set_bubble(config.PASTED_LABEL, config.PASTED_BG)
+def copy_history_text(text: str, *, close_popover: bool = False) -> None:
+    session_id, revision = current_recording_session_id, history_revision
+    popover = quick_history_popover if close_popover else None
+
+    def finish(copied: bool) -> None:
+        if copied and popover is not None and popover is quick_history_popover:
+            close_quick_history_popover()
+        if recording or transcribing or not delivery_is_current(session_id, revision):
+            return
+        if copied:
+            set_bubble(config.PASTED_LABEL, config.PASTED_BG)
+        else:
+            set_bubble(config.ERROR_LABEL, config.ERROR_BG)
+
+    def copy() -> None:
+        if not delivery_is_current(session_id, revision):
+            return
+        try:
+            pyperclip.copy(text)
+        except Exception:
+            log("Clipboard unavailable. History entry retained.")
+            schedule_on_tk(lambda: finish(False))
+        else:
+            log("History transcript copied.")
+            schedule_on_tk(lambda: finish(True))
+
+    threading.Thread(target=copy, daemon=True).start()
 
 
-def paste_history_text(text: str) -> None:
-    pyperclip.copy(text)
-    threading.Thread(
-        target=paste_text_to_active_target,
-        args=(text,),
-        daemon=True,
-    ).start()
+def paste_history_text(text: str, *, delay_ms: int = 0) -> None:
+    session_id, revision = current_recording_session_id, history_revision
+
+    def paste() -> None:
+        if not delivery_is_current(session_id, revision):
+            return
+        try:
+            sequence = copy_transcript_for_paste(text)
+        except Exception:
+            log("Clipboard unavailable. History entry retained.")
+            set_bubble(config.ERROR_LABEL, config.ERROR_BG)
+            return
+        if sequence:
+            paste_text_to_active_target(text, session_id=session_id, revision=revision, sequence=sequence)
+
+    worker = threading.Thread(target=paste, daemon=True)
+    if delay_ms and root is not None:
+        root.after(delay_ms, worker.start)
+    else:
+        worker.start()
 
 
 def history_panel_layout() -> dict:
@@ -2726,17 +2789,12 @@ def show_full_history_from_quick_popover() -> None:
 
 
 def copy_quick_history_text(text: str) -> None:
-    copy_history_text(text)
-    close_quick_history_popover()
+    copy_history_text(text, close_popover=True)
 
 
 def paste_quick_history_text(text: str) -> None:
     close_quick_history_popover()
-
-    if root is not None:
-        root.after(80, lambda value=text: paste_history_text(value))
-    else:
-        paste_history_text(text)
+    paste_history_text(text, delay_ms=80)
 
 
 def hide_to_tray_from_quick_popover() -> None:
@@ -4033,6 +4091,23 @@ def default_export_dir() -> Path:
     return Path.home() / "Documents"
 
 
+def write_history_export(content: str, text_format: str) -> Path:
+    export_dir = default_export_dir()
+    export_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    extension = settings.export_extension(text_format)
+    number = 1
+    while True:
+        suffix = "" if number == 1 else f"_{number}"
+        path = export_dir / f"dictation_export_{stamp}{suffix}{extension}"
+        try:
+            with path.open("x", encoding="utf-8") as output:
+                output.write(content)
+            return path
+        except FileExistsError:
+            number += 1
+
+
 def export_all_history() -> None:
     entries = list(reversed(load_transcript_history_entries()))  # newest first
     text_format = SETTINGS["text_format"]
@@ -4045,13 +4120,8 @@ def export_all_history() -> None:
         set_bubble(config.READY_LABEL, config.READY_BG)
         return
 
-    export_dir = default_export_dir()
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_path = export_dir / f"dictation_export_{stamp}{settings.export_extension(text_format)}"
-
     try:
-        export_dir.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(content, encoding="utf-8")
+        out_path = write_history_export(content, text_format)
         log(f"Exported {len(entries)} transcripts -> {out_path}")
         set_bubble(config.PASTED_LABEL, config.PASTED_BG)
         time.sleep(config.PASTED_STATE_SECONDS)
@@ -4246,104 +4316,159 @@ def element_is_writable(element, module) -> bool:
             return False
 
 
+def focused_control_id(click_point):
+    from comtypes import client
+
+    module = client.GetModule("UIAutomationCore.dll")
+    automation = client.CreateObject(module.CUIAutomation, interface=module.IUIAutomation)
+    element = automation.GetFocusedElement()
+    if element is None or not element_is_writable(element, module):
+        return None
+    runtime_id = tuple(element.GetRuntimeId())
+    if click_point is not None:
+        clicked = automation.ElementFromPoint(module.tagPOINT(*click_point))
+        if clicked is None or tuple(clicked.GetRuntimeId()) != runtime_id:
+            return None
+    return runtime_id if element.CurrentHasKeyboardFocus else None
+
+
 def focused_editable_target(click_point: Optional[tuple[int, int]] = None):
     """Return window/control identity only when UI Automation proves writability."""
-    if os.name != "nt":
+    if os.name != "nt" or comtypes is None:
         return None
 
     try:
-        import comtypes
-        import comtypes.client
         user32 = ctypes.windll.user32
         user32.GetForegroundWindow.restype = wintypes.HWND
         hwnd = user32.GetForegroundWindow()
         if not hwnd or window_is_app_owned(hwnd):
             return None
-        comtypes.CoInitialize()
+        comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
         try:
-            module = comtypes.client.GetModule("UIAutomationCore.dll")
-            automation = comtypes.client.CreateObject(
-                module.CUIAutomation, interface=module.IUIAutomation
-            )
-            element = automation.GetFocusedElement()
-            if element is None or not element_is_writable(element, module):
-                return None
-            if click_point is not None:
-                clicked = automation.ElementFromPoint(module.tagPOINT(*click_point))
-                if clicked is None or not element_is_writable(clicked, module) or tuple(clicked.GetRuntimeId()) != tuple(element.GetRuntimeId()):
-                    return None
-            return (hwnd, tuple(element.GetRuntimeId()))
+            runtime_id = focused_control_id(click_point)
         finally:
             comtypes.CoUninitialize()
-    except Exception as exc:
+        if runtime_id and user32.GetForegroundWindow() == hwnd:
+            return hwnd, runtime_id
+    except Exception:
         return None
-
-
-def focused_field_is_editable() -> bool:
-    return focused_editable_target() is not None
+    return None
 
 
 # ---------------------------------------------------------------------
 # Paste flow
 # ---------------------------------------------------------------------
 
+CLIPBOARD_ERROR = "Clipboard unavailable. Text retained. Click a writable text field to retry."
+PASTE_ERROR = "Paste was not delivered. Text retained. Click a writable text field to retry."
+AUTO_PASTE_DELAY_SECONDS = 0.04
+
+
+def delivery_is_current(session_id: int, revision: int) -> bool:
+    return not shutting_down and current_recording_session_id == session_id and history_revision == revision
+
+
+def clipboard_sequence() -> int:
+    return ctypes.windll.user32.GetClipboardSequenceNumber()
+
+
+def copy_transcript_for_paste(text: str) -> int:
+    pyperclip.copy(text)
+    # Another app can replace the text between CloseClipboard and this sample.
+    sequence = clipboard_sequence()
+    return sequence if sequence and pyperclip.paste() == text else 0
+
+
 def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
-                               click_point: Optional[tuple[int, int]] = None) -> bool:
+                               click_point: Optional[tuple[int, int]] = None,
+                               target=None, sequence: Optional[int] = None,
+                               revision: Optional[int] = None) -> bool:
+    global pending_clipboard_sequence
     if not text:
         return False
 
     try:
-        target = focused_editable_target(click_point)
+        if session_id is None:
+            session_id = current_recording_session_id
+        if revision is None:
+            revision = history_revision
+        auto_paste = click_point is None and target is not None and sequence is not None
+        before = clipboard_sequence() if sequence is None else sequence
+        if target is None:
+            target = focused_editable_target(click_point)
         if target is None:
             return False
-        time.sleep(config.PASTE_DELAY_SECONDS)
-        if target != focused_editable_target(click_point):
+        time.sleep(AUTO_PASTE_DELAY_SECONDS if auto_paste else config.PASTE_DELAY_SECONDS)
+        if sequence is None and target != focused_editable_target(click_point):
             return False
         with state_lock:
-            if session_id is not None and current_recording_session_id != session_id:
+            if not delivery_is_current(session_id, revision):
                 return False
-        pyperclip.copy(text)
-        if target != focused_editable_target(click_point):
+        if sequence is None:
+            sequence = copy_transcript_for_paste(text) if before == clipboard_sequence() else 0
+            if click_point is not None:
+                with state_lock:
+                    if not delivery_is_current(session_id, revision):
+                        return False
+                    pending_clipboard_sequence = sequence
+        if not sequence or target != focused_editable_target(click_point):
+            return False
+        if clipboard_sequence() != sequence:
             return False
         with state_lock:
-            if session_id is not None and current_recording_session_id != session_id:
+            if not delivery_is_current(session_id, revision):
                 return False
         pyautogui.hotkey("ctrl", "v")
-        log("Pasted.")
-        with state_lock:
-            still_current = session_id is None or current_recording_session_id == session_id
-        if still_current:
-            set_bubble(config.PASTED_LABEL, config.PASTED_BG)
-        time.sleep(config.PASTED_STATE_SECONDS)
-        reset_bubble_if_current(current_recording_session_id if session_id is None else session_id)
-        return True
     except Exception as exc:
         log_exception("Paste failed", exc)
         return False
 
+    # A UI failure after Ctrl+V must never rearm the same paste.
+    try:
+        log("Paste shortcut sent.")
+        with state_lock:
+            still_current = delivery_is_current(session_id, revision)
+        if still_current:
+            set_bubble(config.PASTED_LABEL, config.PASTED_BG)
+            if root is not None:
+                root.after(int(config.PASTED_STATE_SECONDS * 1000), lambda: reset_bubble_if_current(session_id))
+    except Exception as exc:
+        log_exception("Paste feedback failed", exc)
+    return True
+
 
 def paste_after_target_click(*, click_point: Optional[tuple[int, int]] = None,
-                            expected_session_id: Optional[int] = None) -> None:
+                            expected_session_id: Optional[int] = None, target=None) -> None:
     global waiting_for_target_click, operation_error
 
-    if click_point is not None and focused_editable_target(click_point) is None:
-        return
     with state_lock:
         if expected_session_id is not None and current_recording_session_id != expected_session_id:
             return
-        if not waiting_for_target_click or not latest_transcript:
+        if shutting_down or not waiting_for_target_click or not latest_transcript:
             return
         text = latest_transcript
         session_id = current_recording_session_id
+        revision = history_revision
+        sequence = pending_clipboard_sequence
         waiting_for_target_click = False
-        if operation_error.startswith('Paste'):
-            operation_error = ''
-    if not paste_text_to_active_target(text, session_id=session_id, click_point=click_point):
-        with state_lock:
-            if current_recording_session_id != session_id or recording or transcribing:
-                return
-            waiting_for_target_click = True
-            operation_error = "Paste was not delivered. Text retained; click a writable text field to retry."
+    unchanged = sequence is None or sequence == clipboard_sequence()
+    if unchanged and click_point is not None:
+        target = focused_editable_target(click_point)
+    attempted = unchanged and (click_point is None or target is not None)
+    delivered = attempted and paste_text_to_active_target(
+        text, session_id=session_id, click_point=click_point, target=target, sequence=sequence, revision=revision,
+    )
+    with state_lock:
+        if not delivery_is_current(session_id, revision) or recording or transcribing:
+            return
+        sequence = pending_clipboard_sequence
+        replaced = not delivered and sequence is not None and (not sequence or sequence != clipboard_sequence())
+        waiting_for_target_click = not delivered and not replaced
+        if (attempted or replaced) and operation_error in ("", PASTE_ERROR, CLIPBOARD_ERROR):
+            operation_error = PASTE_ERROR if waiting_for_target_click else ""
+    if replaced:
+        reset_bubble_if_current(session_id)
+    elif attempted and not delivered:
         set_bubble(config.PASTE_READY_LABEL, config.PASTE_READY_BG)
 
 
@@ -4410,16 +4535,18 @@ def on_global_mouse_click(x, y, button, pressed) -> None:
     if should_ignore_global_left_click():
         return
 
+    with state_lock:
+        if not waiting_for_target_click:
+            return
+        session_id = current_recording_session_id
     if click_is_inside_bubble(x, y):
         return
 
-    with state_lock:
-        should_paste = waiting_for_target_click
-
-    if not should_paste:
-        return
-
-    threading.Thread(target=paste_after_target_click, kwargs={'click_point': (x, y)}, daemon=True).start()
+    threading.Thread(
+        target=paste_after_target_click,
+        kwargs={"click_point": (x, y), "expected_session_id": session_id},
+        daemon=True,
+    ).start()
 
 
 # ---------------------------------------------------------------------

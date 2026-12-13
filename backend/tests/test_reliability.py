@@ -240,7 +240,7 @@ class TranscriptRetentionTests(unittest.TestCase):
                 patch.object(app, 'waiting_for_target_click', False),
                 patch.object(app, 'operation_error', ''),
                 patch.object(app, 'transcribe_audio', return_value='Version 1.2.3'),
-                patch.object(app, 'focused_field_is_editable', return_value=False),
+                patch.object(app, 'focused_editable_target', return_value=None),
                 patch.object(app.pyperclip, 'copy', side_effect=RuntimeError('clipboard busy')),
                 patch.object(app, 'set_bubble'), patch.object(app.time, 'sleep'),
                 patch.object(app, 'add_transcript_to_history', side_effect=lambda text: app.save_transcript_history([text], path)),
@@ -282,7 +282,7 @@ class PasteReliabilityTests(unittest.TestCase):
             self.assertEqual(app.latest_transcript, 'retained')
 
     def test_focus_changed_during_delay_never_injects_paste(self):
-        with patch.object(app, 'focused_editable_target', side_effect=[(100, (1,)), (200, (2,))], create=True), patch.object(app.time, 'sleep'), patch.object(app.pyperclip, 'copy'), patch.object(app.pyautogui, 'hotkey') as inject, patch.object(app, 'set_bubble'):
+        with patch.object(app, 'focused_editable_target', side_effect=[(100, (1,)), (200, (2,))], create=True), patch.object(app.time, 'sleep'), patch.object(app.pyperclip, 'copy'), patch.object(app.ctypes.windll.user32, 'GetClipboardSequenceNumber', return_value=10), patch.object(app.pyautogui, 'hotkey') as inject, patch.object(app, 'set_bubble'):
             self.assertFalse(app.paste_text_to_active_target('text'))
             inject.assert_not_called()
 

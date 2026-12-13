@@ -16,21 +16,23 @@ class DeliveryTests(unittest.TestCase):
     def test_new_recording_during_history_write_prevents_old_clipboard_delivery(self):
         def persist(_text):
             app.current_recording_session_id = 8
-        with patch.object(app, 'current_recording_session_id', 7), patch.object(app, 'transcribing', True), patch.object(app, 'waiting_for_target_click', False), patch.object(app, 'paste_after_transcription', False), patch.object(app, 'latest_transcript', None), patch.object(app, 'transcribe_audio', return_value='Old result'), patch.object(app, 'add_transcript_to_history', side_effect=persist), patch.object(app.pyperclip, 'copy') as copy, patch.object(app, 'set_bubble'), patch.object(app, 'focused_field_is_editable', return_value=False):
+        with patch.object(app, 'current_recording_session_id', 7), patch.object(app, 'transcribing', True), patch.object(app, 'waiting_for_target_click', False), patch.object(app, 'paste_after_transcription', False), patch.object(app, 'latest_transcript', None), patch.object(app, 'transcribe_audio', return_value='Old result'), patch.object(app, 'add_transcript_to_history', side_effect=persist), patch.object(app.pyperclip, 'copy') as copy, patch.object(app, 'set_bubble'), patch.object(app, 'focused_editable_target', return_value=None):
             app.process_recording([app.np.zeros(100, dtype='float32')], 7)
             copy.assert_not_called()
 
     def test_new_recording_during_clipboard_acquisition_prevents_injection(self):
         def copy(_text):
             app.current_recording_session_id = 8
-        with patch.object(app, 'current_recording_session_id', 7), patch.object(app, 'focused_editable_target', return_value=(100, (1,))), patch.object(app.time, 'sleep'), patch.object(app.pyperclip, 'copy', side_effect=copy), patch.object(app.pyautogui, 'hotkey') as inject, patch.object(app, 'set_bubble'):
+        with patch.object(app, 'current_recording_session_id', 7), patch.object(app, 'focused_editable_target', return_value=(100, (1,))), patch.object(app.time, 'sleep'), patch.object(app.pyperclip, 'copy', side_effect=copy), patch.object(app.pyperclip, 'paste', return_value='Old result'), patch.object(app.ctypes.windll.user32, 'GetClipboardSequenceNumber', return_value=10), patch.object(app.pyautogui, 'hotkey') as inject, patch.object(app, 'set_bubble'):
             self.assertFalse(app.paste_text_to_active_target('Old result', session_id=7))
             inject.assert_not_called()
 
     def test_global_click_passes_the_click_point_to_pending_delivery(self):
         with patch.object(app, 'shutting_down', False), patch.object(app, 'waiting_for_target_click', True), patch.object(app, 'should_ignore_global_left_click', return_value=False), patch.object(app, 'click_is_inside_bubble', return_value=False), patch.object(app.threading, 'Thread') as worker:
             app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
-            self.assertEqual(worker.call_args.kwargs.get('kwargs'), {'click_point': (10, 20)})
+            self.assertEqual(worker.call_args.kwargs.get('kwargs'), {
+                'click_point': (10, 20), 'expected_session_id': app.current_recording_session_id,
+            })
 
     def test_title_bar_click_preserves_pending_text_without_delivery(self):
         with patch.object(app, 'waiting_for_target_click', True), patch.object(app, 'latest_transcript', 'Retained'), patch.object(app, 'current_recording_session_id', 7), patch.object(app, 'focused_editable_target', return_value=None), patch.object(app, 'paste_text_to_active_target') as deliver:
