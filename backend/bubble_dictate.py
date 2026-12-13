@@ -76,6 +76,7 @@ from control_bridge import ControlCommandRouter
 import icons
 import settings
 import persistence
+from starter import StarterEnglish
 import numpy as np
 import pyautogui
 import pyperclip
@@ -163,7 +164,7 @@ left_button_down = False
 long_press_quit_triggered = False
 
 active_device = "unknown"
-model: Optional[WhisperModel] = None
+model: Optional[WhisperModel | StarterEnglish] = None
 control_stop_event: Optional[threading.Event] = None
 history_panel: Optional[tk.Toplevel] = None
 quick_history_popover: Optional[tk.Toplevel] = None
@@ -382,6 +383,9 @@ def log_app_environment(initial_action: str) -> None:
 def parse_cli_action(argv: Sequence[str]) -> str:
     if not argv:
         return "run-app"
+
+    if len(argv) == 2 and argv[0] == "--transcribe-wav" and argv[1]:
+        return "transcribe-wav"
 
     if len(argv) == 1 and argv[0] == "--toggle-record":
         return "toggle-record"
@@ -1181,6 +1185,7 @@ def control_set_settings(args: dict) -> dict:
         for key, value in requested.items():
             if key not in settings.DEFAULT_SETTINGS or cleaned[key] != value:
                 raise ValueError(f"Invalid setting: {key}")
+        settings.validate_model_language(cleaned)
         if cleaned['hotkey'] and not is_valid_hotkey(cleaned['hotkey']):
             raise ValueError("Invalid global shortcut.")
         hotkey_changed = cleaned['hotkey'] != previous['hotkey']
@@ -1190,7 +1195,9 @@ def control_set_settings(args: dict) -> dict:
         )
         mode = cleaned['device_mode']
         device_changed = mode != previous['device_mode'] and not (
-            model is not None and (mode == active_device or (mode == 'auto' and active_device == 'cuda'))
+            model is not None and (
+                mode == active_device or (mode == 'auto' and (active_device == 'cuda' or isinstance(model, StarterEnglish)))
+            )
         )
         reload_needed = model_changed or device_changed or (model is None and 'model' in requested)
         if cleaned['model'] != previous['model'] and not settings.model_is_available_locally(cleaned['model'], custom_models=cleaned.get('custom_models')):
@@ -1342,6 +1349,8 @@ def control_download_model(args: dict) -> dict:
     choice = str(args.get("choice", "")).strip() if isinstance(args, dict) else ""
     if choice not in settings.model_choices(SETTINGS.get("custom_models")):
         raise ValueError("Unknown model choice.")
+    if settings.is_starter_model(choice, SETTINGS.get("custom_models")):
+        raise ValueError("Starter English is included with the app.")
 
     with model_download_status_lock:
         if model_download_status.get(choice, {}).get('status') == 'downloading':
@@ -1372,6 +1381,8 @@ def control_download_model(args: dict) -> dict:
 
 def model_path_for_choice(choice: str, *, for_open: bool = False) -> str:
     custom = SETTINGS.get("custom_models")
+    if settings.is_starter_model(choice, custom):
+        return str(settings.local_model_path(choice, custom))
     source = settings.custom_model_source(choice, custom)
     if source and not settings.is_hugging_face_repo_id(source):
         path = Path(source)
@@ -1803,6 +1814,10 @@ def memory_exhausted(exc: Exception) -> bool:
 
 
 def build_model(values: dict) -> tuple:
+    settings.validate_model_language(values)
+    if settings.is_starter_model(values.get("model"), values.get("custom_models")):
+        path = settings.local_model_path(values["model"], values.get("custom_models"))
+        return StarterEnglish(path, threads=min(4, os.cpu_count() or 1)), "cpu"
     device_mode = values['device_mode']
     log(f"Loading model on device mode {device_mode}")
 
@@ -1837,7 +1852,7 @@ def build_model(values: dict) -> tuple:
     return loaded_model, 'cpu'
 
 
-def load_model() -> WhisperModel:
+def load_model() -> WhisperModel | StarterEnglish:
     global active_device
     loaded_model, device = build_model(dict(SETTINGS))
     active_device = device
@@ -2081,12 +2096,14 @@ def transcribe_audio(audio: np.ndarray) -> str:
         log("Audio too short; ignoring.")
         return ""
 
+    current = model
+    if isinstance(current, StarterEnglish):
+        return current.transcribe(audio, prepare_speech)
     audio = prepare_speech(audio)
     if audio is None:
         log("Audio too quiet; ignoring.")
         return ""
 
-    current = model
     try:
         return decode_transcript(current, audio)
     except (RuntimeError, MemoryError) as exc:
@@ -5400,6 +5417,37 @@ def main(initial_action: str = "run-app") -> None:
         release_single_instance_lock()
 
 
+def transcribe_wav(source: Path) -> Path:
+    """Use the selected local model without opening a microphone, bridge, clipboard or history."""
+    global model
+    import wave
+
+    if source.suffix.lower() != ".wav" or not source.is_file():
+        raise ValueError("Expected a local WAV recording.")
+    destination = source.with_suffix(".txt")
+    if destination.exists():
+        raise FileExistsError("The destination text file already exists.")
+    with wave.open(str(source), "rb") as stream:
+        if (stream.getnchannels(), stream.getsampwidth(), stream.getframerate()) != (1, 2, config.SAMPLE_RATE):
+            raise ValueError("Expected a 16 kHz mono 16-bit PCM WAV recording.")
+        frames = stream.getnframes()
+        data = stream.readframes(frames)
+        if len(data) != frames * 2:
+            raise ValueError("Incomplete WAV recording.")
+    audio = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768
+    del data
+    model = load_model()
+    text = transcribe_audio(audio)
+    if not text:
+        raise ValueError("No speech detected.")
+    if config.ENABLE_TEXT_CLEANUP:
+        text = clean_transcript_text(text, language=effective_language(),
+                                     spoken_punctuation=config.INTERPRET_SPOKEN_PUNCTUATION)
+    with destination.open("x", encoding="utf-8") as output:
+        output.write(text + "\n")
+    return destination
+
+
 if __name__ == "__main__":
     initialize_logging()
 
@@ -5411,7 +5459,13 @@ if __name__ == "__main__":
 
     log(f"CLI action resolved: {cli_action}")
 
-    if cli_action == "toggle-record":
+    if cli_action == "transcribe-wav":
+        try:
+            transcribe_wav(Path(sys.argv[2]))
+        except Exception as exc:
+            log(f"File transcription failed ({type(exc).__name__}): {exc}")
+            raise SystemExit(1) from exc
+    elif cli_action == "toggle-record":
         if not send_control_command("toggle-record"):
             start_app_detached("start-recording")
     elif cli_action == "show-history":

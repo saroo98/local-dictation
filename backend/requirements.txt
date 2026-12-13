@@ -1,6 +1,8 @@
 # Reviewed Windows Python 3.12 resolution. GPU libraries are optional.
 -c requirements-lock.txt
 faster-whisper==1.2.1
+onnxruntime==1.26.0
+tokenizers==0.23.1
 huggingface-hub==1.19.0
 sounddevice==0.5.5
 numpy==2.4.6

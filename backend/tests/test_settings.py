@@ -1,7 +1,9 @@
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import settings
 
@@ -38,6 +40,11 @@ class MergeAndValidateTests(unittest.TestCase):
 
 
 class MappingTests(unittest.TestCase):
+    def setUp(self):
+        # These expectations cover the ordinary, unbundled catalog.
+        empty = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(settings, "starter_model_dir", return_value=empty))
+
     def test_language_codes(self):
         self.assertEqual(settings.language_to_whisper_code("English (US)"), "en")
         self.assertIsNone(settings.language_to_whisper_code("Auto Detect"))
@@ -236,6 +243,147 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(settings.palette_for("Dark Mode"), settings.DARK_PALETTE)
 
 
+class StarterModelTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.profile = self.root / "settings.json"
+        self.folder = self.root / "build" / "starter-english"
+        self.enterContext(patch.object(settings, "__file__", str(self.root / "backend" / "settings.py")))
+        self.enterContext(patch.object(settings.config, "MODEL_DOWNLOAD_ROOT", self.root / "cache"))
+        self.files = ("config.json", "tokenizer.json", "encoder.onnx", "decoder.onnx")
+        self.write_model(self.folder, self.files)
+        self.marker = self.folder / "starter.json"
+        self.metadata = {
+            "id": "onnx-community/moonshine-tiny-ONNX",
+            "revision": "abc",
+            "files": {name: {"size": 1, "sha256": "0" * 64} for name in self.files},
+        }
+        self.marker.write_text(json.dumps(self.metadata), encoding="utf-8")
+
+    @staticmethod
+    def write_model(folder, files):
+        folder.mkdir(parents=True)
+        for name in files:
+            (folder / name).write_bytes(b"x")
+
+    def test_first_english_launch_only_when_balanced_is_missing_or_incomplete(self):
+        self.assertEqual(settings.load_settings(self.profile)["model"], "Starter English")
+        self.assertFalse(self.profile.exists())
+        self.profile.write_text('{"opacity":80}', encoding="utf-8")
+        repo = settings.repo_cache_dir(settings.model_tier_to_repo("Balanced"))
+        (repo / "refs").mkdir(parents=True)
+        (repo / "refs" / "main").write_text("abc", encoding="utf-8")
+        first = settings.load_settings(self.profile)
+        self.assertEqual(first["model"], settings.STARTER_MODEL)
+        self.assertEqual(first["opacity"], 80)
+        self.write_model(repo / "snapshots" / "abc", ("config.json", "model.bin", "tokenizer.json", "vocabulary.txt"))
+        self.assertEqual(settings.load_settings(self.profile)["model"], "Balanced")
+        settings.save_settings(first, self.profile)
+        self.assertEqual(settings.load_settings(self.profile)["model"], settings.STARTER_MODEL)
+
+    def test_preserves_explicit_choices_and_skips_unreadable_and_non_english_profiles(self):
+        for model in settings.MODEL_CHOICES:
+            self.profile.write_text(json.dumps({"model": model}), encoding="utf-8")
+            self.assertEqual(settings.load_settings(self.profile)["model"], model)
+        for text in ('{"language":"Auto Detect"}', '{"language":"Arabic"}', '{"language":"invalid"}', '{'):
+            self.profile.write_text(text, encoding="utf-8")
+            self.assertEqual(settings.load_settings(self.profile)["model"], "Balanced")
+            self.assertEqual(self.profile.read_text(encoding="utf-8"), text)
+        settings.persistence.read_errors.pop(self.profile, None)
+
+    def test_requires_a_marker_and_complete_local_weights(self):
+        for name in ("starter.json", *self.files):
+            file = self.folder / name
+            original = file.read_bytes()
+            file.unlink()
+            self.assertEqual(settings.load_settings(self.profile)["model"], "Balanced")
+            self.assertNotIn(settings.STARTER_MODEL, settings.model_choices())
+            with self.assertRaisesRegex(ValueError, "Starter English"):
+                settings.local_model_path(settings.STARTER_MODEL)
+            file.touch()
+            self.assertFalse(settings.model_is_available_locally(settings.STARTER_MODEL))
+            file.write_bytes(b"wrong size")
+            self.assertFalse(settings.model_is_available_locally(settings.STARTER_MODEL))
+            file.write_bytes(original)
+        self.marker.write_text("{", encoding="utf-8")
+        self.assertFalse(settings.model_is_available_locally(settings.STARTER_MODEL))
+        self.profile.write_text('{"model":"Starter English"}', encoding="utf-8")
+        self.assertEqual(settings.load_settings(self.profile)["model"], settings.STARTER_MODEL)
+
+    def test_requires_the_expected_starter_id_and_nonempty_revision(self):
+        for field, value in (("id", "wrong"), ("id", 123), ("revision", 123), ("revision", " "), ("revision", None)):
+            with self.subTest(field=field, value=value):
+                self.marker.write_text(json.dumps({**self.metadata, field: value}), encoding="utf-8")
+                self.assertFalse(settings.model_is_available_locally(settings.STARTER_MODEL))
+                self.assertEqual(settings.load_settings(self.profile)["model"], "Balanced")
+
+    def test_cuda_only_profile_keeps_its_device_and_can_change_model_or_device(self):
+        self.profile.write_text('{"device_mode":"cuda"}', encoding="utf-8")
+        values = settings.load_settings(self.profile)
+        self.assertEqual(values["model"], "Balanced")
+        self.assertEqual(values["device_mode"], "cuda")
+        self.profile.write_text('{"device_mode":"cuda","model":"Starter English"}', encoding="utf-8")
+        saved = settings.load_settings(self.profile)
+        self.assertEqual(saved["device_mode"], "cuda")
+        self.assertEqual(saved["model"], settings.STARTER_MODEL)
+        with self.assertRaisesRegex(ValueError, "Auto or CPU"):
+            settings.validate_model_language(saved)
+        settings.validate_model_language({**saved, "model": "Fast"})
+        for mode in ("auto", "cpu"):
+            self.profile.write_text(json.dumps({"device_mode": mode}), encoding="utf-8")
+            self.assertEqual(settings.load_settings(self.profile)["model"], settings.STARTER_MODEL)
+            settings.validate_model_language({**saved, "device_mode": mode})
+
+    def test_bundled_metadata_and_order_do_not_advertise_a_download(self):
+        choice = settings.STARTER_MODEL
+        self.assertEqual(settings.model_choices(order="Speed")[0], choice)
+        self.assertEqual(settings.model_choices(order="Accuracy")[-1], choice)
+        self.assertEqual(settings.local_model_path(choice), self.folder)
+        self.assertEqual(settings.model_tier_to_repo(choice), "")
+        self.assertEqual(settings.model_tier_to_name(choice), self.metadata["id"])
+        details = settings.model_tier_details(choice)
+        self.assertEqual(details["source_type"], "local")
+        self.assertFalse(details["custom"])
+        self.assertTrue(details["available"])
+        self.assertEqual(details["repo_id"], "")
+        self.assertEqual(details["model_name"], self.metadata["id"])
+        self.assertIn("CPU", details["description"])
+        self.assertEqual(details["revision"], "abc")
+        self.assertEqual(details["cache_dir"], str(self.folder))
+        with (
+            patch.object(sys, "frozen", True, create=True),
+            patch.object(sys, "executable", str(self.root / "sidecar.exe")),
+        ):
+            self.assertEqual(settings.starter_model_dir(), self.root / "starter-english")
+
+    def test_legacy_custom_name_wins_and_cannot_be_newly_registered_over_bundle(self):
+        custom = [{"name": settings.STARTER_MODEL, "source": "org/multilingual"}]
+        self.profile.write_text(json.dumps({"custom_models": custom}), encoding="utf-8")
+        self.assertEqual(settings.load_settings(self.profile)["model"], "Balanced")
+        values = {"model": settings.STARTER_MODEL, "language": "Arabic", "device_mode": "cuda", "custom_models": custom}
+        self.profile.write_text(json.dumps(values), encoding="utf-8")
+        loaded = settings.load_settings(self.profile)
+        self.assertEqual(loaded["custom_models"], custom)
+        self.assertEqual(loaded["model"], settings.STARTER_MODEL)
+        self.assertFalse(settings.is_starter_model(loaded["model"], custom))
+        self.assertEqual(settings.model_choices(custom).count(settings.STARTER_MODEL), 1)
+        self.assertEqual(settings.model_tier_to_repo(loaded["model"], custom), "org/multilingual")
+        self.assertEqual(settings.normalize_custom_models(custom), [])
+        edited = [{"name": settings.STARTER_MODEL, "source": "org/replacement"}]
+        self.assertEqual(settings.normalize_custom_models(edited, registered=custom), edited)
+        settings.validate_model_language(loaded)
+
+    def test_only_english_can_be_paired_with_the_bundled_starter(self):
+        for language in settings.LANGUAGE_CHOICES:
+            values = {"model": settings.STARTER_MODEL, "language": language}
+            if language == "English (US)":
+                settings.validate_model_language(values)
+            else:
+                with self.assertRaisesRegex(ValueError, "multilingual"):
+                    settings.validate_model_language(values)
+            settings.validate_model_language({**values, "model": "Compact Multilingual"})
+
+
 class RoundTripTests(unittest.TestCase):
     def test_disconnected_custom_model_survives_reload_and_an_unrelated_save(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -269,7 +417,10 @@ class RoundTripTests(unittest.TestCase):
             self.assertEqual(loaded["opacity"], 80)
 
     def test_load_missing_file_returns_defaults(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch.object(settings, "starter_model_dir", return_value=Path(temp_dir)),
+        ):
             loaded = settings.load_settings(Path(temp_dir) / "absent.json")
             self.assertEqual(loaded, settings.DEFAULT_SETTINGS)
 
