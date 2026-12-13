@@ -107,7 +107,7 @@ export function SettingsPage() {
 
   if (!settings) return (
     <div>
-      <PageHeader title="Settings" description={loadError ?? state?.connection_error ?? (canRead ? 'Loading settings...' : 'Waiting for the backend...')} />
+      <PageHeader title="Settings" description={loadError ?? state?.connection_error ?? (canRead ? 'Loading settings...' : 'Waiting for dictation…')} />
       {loadError ? <Button variant="outline" onClick={() => void loadSettings()} disabled={!canRead}>Retry settings</Button> : null}
     </div>
   )
@@ -167,7 +167,7 @@ export function SettingsPage() {
       </p> : null}
       {loadError || !canRead ? (
         <div role="alert" className="mb-4 flex items-center gap-3 text-sm text-destructive">
-          <p>{loadError ?? state?.connection_error ?? 'Waiting for the backend...'}</p>
+          <p>{loadError ?? state?.connection_error ?? 'Waiting for dictation…'}</p>
           <Button variant="outline" onClick={() => void loadSettings()} disabled={!canRead || saving}>Retry settings</Button>
         </div>
       ) : null}

@@ -1,5 +1,60 @@
 # Implementation verification
 
+## Windows 0.4.1
+
+Verified on 13 December 2026. This summary excludes user names, profile
+paths, transcript contents, recordings, logs and process identifiers.
+
+**492 automated tests passed.** Python ran 305 tests, Vitest ran 156 and
+Rust ran 31. An additional Rust child-process fixture runs through the
+managed-job tests and is skipped as a standalone test. TypeScript, ESLint,
+the production frontend build and Rust formatting checks passed.
+
+### Recovery and updates
+
+- A Windows test terminated a controlled job, waited for exit and verified
+  that a late health reply could not cancel recovery. Only one recovery
+  operation could be reserved. Separate tests covered the retry limit,
+  manual stop, quit and independent processes.
+- Component tests injected a missing speech executable and a connection loss.
+  The recording screen kept the last text, hid launch details, disabled
+  recording during recovery and enabled recording again after a successful retry.
+- An isolated native test build reporting version 0.1.1 contacted the live
+  latest-release endpoint. Its separate WebView profile recorded 0.1.2 as
+  available and notified. It deliberately omitted the speech executable.
+  Tests of the update hook covered subsequent releases, repeat suppression,
+  manual checks, opt-out, offline behavior and rejection of invalid versions.
+  No physical click-through of the notice was verified.
+
+### Installer payloads
+
+Both unsigned x64 installers passed the build-path checks. Each NSIS archive
+was unpacked and compared to its staged application, speech executable,
+runtime, notices and model files using SHA-256. The NVIDIA comparison also
+covered CUDA and the Microsoft-signed fixed WebView2 runtime. The counts
+exclude the uninstaller and NSIS support files.
+
+| Edition | Download bytes | Payload files checked | Mismatches |
+| --- | ---: | ---: | ---: |
+| CPU | 123,395,716 | 1,159 | 0 |
+| NVIDIA | 1,152,307,143 | 1,422 | 0 |
+
+The extracted speech executables ran one synthetic English sentence at
+normal volume and at RMS 0.001 with network model access disabled. Both ran
+Starter English with an empty model cache. The NVIDIA package also ran
+Balanced on CPU and CUDA and Turbo Q5 with its separate pack. All ten
+transcriptions matched the reference after case and punctuation normalization.
+All ten repeat calls refused to overwrite the text. No history files were
+created in the disposable profiles.
+
+These smoke tests do not measure general accuracy. A clean-machine install,
+an in-place upgrade to 0.4.1, physical microphone and keyboard input, live
+clipboard delivery, tray interaction and full end-to-end crash recovery were
+not repeated for this patch. See [release files and checksums](https://github.com/saroo98/local-dictation/releases/tag/v0.4.1)
+and the [publishing checklist](publishing.md).
+
+## Earlier releases
+
 For 0.4.0 see the [installed Windows checks and recognition tests](windows-performance-040.md).
 For 0.3.0 see the [Windows verification and English model comparison](windows-performance-030.md).
 For 0.2.0 see the [Windows performance and reliability report](windows-performance.md).

@@ -297,8 +297,8 @@ describe('stage 6 device and Tauri surfaces', () => {
 
     renderWithBackendProvider(<RecordingPage />, bridge)
 
-    expect(await screen.findByText('Backend starting')).toBeInTheDocument()
-    expect(screen.queryByText('Backend not running')).not.toBeInTheDocument()
+    expect(await screen.findByText('Preparing dictation…')).toBeInTheDocument()
+    expect(screen.queryByText(/backend starting|backend not running/i)).not.toBeInTheDocument()
     expect(bridge.getState).not.toHaveBeenCalled()
   })
 })

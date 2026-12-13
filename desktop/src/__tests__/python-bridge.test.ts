@@ -105,11 +105,11 @@ describe('python bridge', () => {
     await expect(bridge.getHistory()).rejects.toThrow('Unknown command: nope')
 
     invokeMock.mockResolvedValueOnce('error')
-    await expect(bridge.getState()).rejects.toThrow('bridge protocol is incompatible')
+    await expect(bridge.getState()).rejects.toThrow('Another version of Local Dictation is open')
 
     invokeMock.mockReset()
     invokeMock.mockRejectedValueOnce(new Error('Connection refused'))
-    await expect(bridge.getState()).rejects.toThrow('Local Dictation is not running. Start or retry the backend in Help/About.')
+    await expect(bridge.getState()).rejects.toThrow('Dictation is unavailable. Open Recording to try again.')
   })
 
   it('sends write and action requests through the Tauri bridge command', async () => {

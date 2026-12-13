@@ -1,8 +1,9 @@
-import { ShieldCheck } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { ExternalLink, RefreshCw, ShieldCheck } from 'lucide-react'
+import { useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { getVersion } from '@tauri-apps/api/app'
 
+import type { RoutePageProps } from '@/app/routes'
+import { openRelease } from '@/app/useAppUpdates'
 import { useBridge } from '@/bridge/bridgeContext'
 import { isTauriRuntime } from '@/bridge'
 import { useBackendStatus } from '@/bridge/useBackendStatus'
@@ -11,11 +12,11 @@ import { PageHeader } from '@/components/shell/PageHeader'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 
-export function HelpAboutPage() {
+export function HelpAboutPage({ updates }: RoutePageProps) {
   const bridge = useBridge()
   const { backendStatus, startBackend, stopBackend, restartBackend } = useBackendStatus()
   const { state } = useRuntimeState()
-  const [version, setVersion] = useState(isTauriRuntime() ? 'Reading app version...' : 'Browser preview')
+  const native = isTauriRuntime()
   const [pending, setPending] = useState(false)
   const actionPending = useRef(false)
   const isBrowserMock = backendStatus?.health?.backend_owner === 'browser-mock'
@@ -23,14 +24,6 @@ export function HelpAboutPage() {
   const health = backendStatus?.health
   const model = state?.connected === false ? undefined : state?.activeModel ?? health?.model
   const device = model && health?.model === model ? health.device : undefined
-
-  useEffect(() => {
-    if (!isTauriRuntime()) return
-    let cancelled = false
-    void getVersion().then((next) => { if (!cancelled) setVersion(next) })
-      .catch(() => { if (!cancelled) setVersion('App version unavailable') })
-    return () => { cancelled = true }
-  }, [])
 
   async function runBackendAction(action: 'start' | 'restart' | 'stop') {
     if (actionPending.current || backendBusy) return
@@ -45,10 +38,9 @@ export function HelpAboutPage() {
       } else {
         next = await stopBackend()
       }
-      if (next.status === 'error' || next.status === 'unhealthy') toast.error(next.message)
-      else toast.success(next.message)
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Backend action failed.')
+      if (next.status === 'error' || next.status === 'unhealthy') toast.error('Dictation is unavailable.')
+    } catch {
+      toast.error('Could not change dictation status.')
     } finally { actionPending.current = false; setPending(false) }
   }
 
@@ -65,6 +57,44 @@ export function HelpAboutPage() {
     <div>
       <PageHeader title="Help/About" description="Local recording, recovery, and app information." />
       <div className="grid gap-4 lg:grid-cols-2">
+        <Card className="lg:col-span-2">
+          <CardHeader>
+            <CardTitle>Version and updates</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <img src="/branding/logo-horizontal-color.svg" alt="Local Dictation" className="h-auto w-48 dark:hidden" width={627} height={128} />
+                <img src="/branding/logo-horizontal-white.svg" alt="Local Dictation" className="hidden h-auto w-48 dark:block" width={627} height={128} />
+                <p className="mt-2 text-muted-foreground">
+                  {!native ? 'Browser preview' : updates?.version ? 'Installed version ' + updates.version
+                    : updates?.status === 'unavailable' ? 'App version unavailable' : 'Reading app version…'}
+                </p>
+              </div>
+              {native && updates && <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="outline" disabled={!updates.version || updates.status === 'checking'} onClick={() => void updates.check()}>
+                  <RefreshCw className={updates.status === 'checking' ? 'motion-safe:animate-spin' : ''} />
+                  {updates.status === 'checking' ? 'Checking…' : 'Check for updates'}
+                </Button>
+                <Button type="button" variant={updates.latest ? 'default' : 'outline'} onClick={() => void openRelease()}>
+                  <ExternalLink /> {updates.latest ? 'Get ' + updates.latest : 'View releases'}
+                </Button>
+              </div>}
+            </div>
+            {native && updates && <>
+              <div role="status" className="empty:hidden">
+                {updates.latest && <p className="font-medium">Local Dictation {updates.latest} is available. Choose your installer on GitHub.</p>}
+                {updates.status === 'checked' && !updates.latest && <p>You’re up to date.</p>}
+                {updates.status === 'offline' && <p>Couldn’t check GitHub. Try again later or view releases in your browser.</p>}
+              </div>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" className="size-4 accent-primary" checked={updates.automatic} onChange={(event) => updates.toggle(event.target.checked)} />
+                Check GitHub automatically for updates
+              </label>
+              <p className="text-xs text-muted-foreground">Checks run about once a day while this window is open. You choose when to download and install.</p>
+            </>}
+          </CardContent>
+        </Card>
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -73,61 +103,49 @@ export function HelpAboutPage() {
           </CardHeader>
           <CardContent className="space-y-3 text-sm leading-6 text-muted-foreground">
             <p>Speech is transcribed on your device. Models and transcript history stay local. Explicit model downloads use the network.</p>
-            <p>The native app starts the packaged local backend. Debug builds can use the repository Python environment.</p>
-            <p>Browser mode remains mock-backed. Real backend start/stop controls require the Tauri runtime.</p>
+            <p>Update checks request public release information from GitHub. They send no recordings, transcripts or settings.</p>
+            {!native && <p>The native app starts the packaged local backend. Real backend start/stop controls require the Tauri runtime.</p>}
           </CardContent>
         </Card>
         <Card>
           <CardHeader>
-            <CardTitle>Backend</CardTitle>
+            <CardTitle>Speech recognition</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4 text-sm">
-            <div className="rounded-lg border border-border bg-secondary/40 p-3">
-              <p role="status" aria-live="polite" className="font-medium">{backendStatus?.message ?? 'Checking backend status.'}</p>
-              <dl className="mt-3 grid gap-2 text-muted-foreground sm:grid-cols-2">
-                <div>
-                  <dt className="text-xs uppercase tracking-wide">Status</dt>
-                  <dd>{backendStatus?.status ?? 'checking'}</dd>
+            <p>{model ? `${model}${device ? ' · ' + device.toUpperCase() : ''}` : 'Local speech recognition'}</p>
+            <details open={!native}>
+              <summary className="cursor-pointer text-sm text-muted-foreground">Advanced diagnostics</summary>
+              <div className="mt-3 space-y-3">
+                <div className="rounded-lg border border-border bg-secondary/40 p-3">
+                  <p role="status" aria-live="polite" className="font-medium">{backendStatus?.message ?? 'Checking backend status.'}</p>
+                  <dl className="mt-3 grid gap-2 text-muted-foreground sm:grid-cols-2">
+                    <div>
+                      <dt className="text-xs uppercase tracking-wide">Status</dt>
+                      <dd>{backendStatus?.status ?? 'checking'}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs uppercase tracking-wide">Owner</dt>
+                      <dd>{backendStatus?.health?.backend_owner ?? 'unknown'}</dd>
+                    </div>
+                  </dl>
+                  <p className="mt-3 break-all text-xs text-muted-foreground">Log: {backendStatus?.log_path ?? 'C:\\local-dictation\\dictation_debug.log'}</p>
                 </div>
-                <div>
-                  <dt className="text-xs uppercase tracking-wide">Owner</dt>
-                  <dd>{backendStatus?.health?.backend_owner ?? 'unknown'}</dd>
+                {state?.error || state?.connected === false ? <p role="alert" className="text-destructive">{state.connection_error || state.error}</p> : null}
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" disabled={isBrowserMock || backendBusy || backendStatus?.status === 'ready'} onClick={() => void runBackendAction('start')}>
+                    Start backend
+                  </Button>
+                  <Button type="button" variant="outline" disabled={isBrowserMock || backendBusy || !backendStatus?.owned} onClick={() => void runBackendAction('restart')}>
+                    Restart backend
+                  </Button>
+                  <Button type="button" variant="outline" disabled={isBrowserMock || backendBusy || !backendStatus?.owned} onClick={() => void runBackendAction('stop')}>
+                    Stop backend
+                  </Button>
+                  {backendStatus?.status === 'ready' ? <Button type="button" variant="outline" disabled={pending || Boolean(state?.loading || state?.recording || state?.transcribing) || state?.connected === false} onClick={() => void retryResources()}>Retry resources</Button> : null}
                 </div>
-                <div>
-                  <dt className="text-xs uppercase tracking-wide">Model</dt>
-                  <dd>{model ?? 'unknown'}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs uppercase tracking-wide">Device</dt>
-                  <dd>{device ?? 'unknown'}</dd>
-                </div>
-              </dl>
-              <p className="mt-3 break-all text-xs text-muted-foreground">Log: {backendStatus?.log_path ?? 'C:\\local-dictation\\dictation_debug.log'}</p>
-            </div>
-            {state?.error || state?.connected === false ? <p role="alert" className="text-destructive">{state.connection_error || state.error}</p> : null}
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" disabled={isBrowserMock || backendBusy || backendStatus?.status === 'ready'} onClick={() => void runBackendAction('start')}>
-                Start backend
-              </Button>
-              <Button type="button" variant="outline" disabled={isBrowserMock || backendBusy || !backendStatus?.owned} onClick={() => void runBackendAction('restart')}>
-                Restart backend
-              </Button>
-              <Button type="button" variant="outline" disabled={isBrowserMock || backendBusy || !backendStatus?.owned} onClick={() => void runBackendAction('stop')}>
-                Stop backend
-              </Button>
-              {backendStatus?.status === 'ready' ? <Button type="button" variant="outline" disabled={pending || Boolean(state?.loading || state?.recording || state?.transcribing) || state?.connected === false} onClick={() => void retryResources()}>Retry resources</Button> : null}
-            </div>
-            {isBrowserMock ? <p className="text-xs text-muted-foreground">Backend process controls require the Tauri runtime.</p> : null}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle>Version</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <img src="/branding/logo-horizontal-color.svg" alt="Local Dictation" className="h-auto w-64 max-w-full dark:hidden" width={627} height={128} />
-            <img src="/branding/logo-horizontal-white.svg" alt="Local Dictation" className="hidden h-auto w-64 max-w-full dark:block" width={627} height={128} />
-            <p className="text-sm text-muted-foreground">{version}</p>
+                {isBrowserMock ? <p className="text-xs text-muted-foreground">Backend process controls require the Tauri runtime.</p> : null}
+              </div>
+            </details>
           </CardContent>
         </Card>
       </div>

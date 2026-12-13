@@ -41,7 +41,7 @@ export function FloatingBubbleSurface() {
   const dragStarted = useRef(false)
   const setPositionReady = useRef<((ready: boolean) => void) | null>(null)
   const canSavePosition = !!state && state.connected !== false && !state.loading && !state.settings_error
-  const status = state?.connected === false ? 'error' : state?.loading ? 'transcribing' : state?.status ?? 'idle'
+  const status = state?.connected === false || state?.loading ? 'transcribing' : state?.status ?? 'idle'
   const noSpeech = state?.no_speech && status === 'idle'
   const recordingDisabled = pending || !state || Boolean(state.loading || state.transcribing) || state.recording_ready === false || state.connected === false
 
@@ -128,7 +128,7 @@ export function FloatingBubbleSurface() {
       // A shortcut can already have made this change since the last poll.
       const current = await bridge.getState().catch(() => null)
       if (current && (current.recording !== state?.recording || current.loading || current.transcribing)) return
-      await showMainWindow('help').catch(() => toast.error('Could not open recovery controls'))
+      await showMainWindow('recording').catch(() => toast.error('Could not open Recording'))
     } finally { actionPending.current = false; setPending(false) }
   }
 

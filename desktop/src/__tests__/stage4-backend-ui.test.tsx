@@ -119,24 +119,54 @@ function renderWithBridge(ui: ReactNode, bridge: Bridge) {
 }
 
 describe('stage 4 backend lifecycle UI', () => {
-  it('renders backend status in the top bar', async () => {
+  it('shows only the recording status in the desktop header', async () => {
     renderWithBridge(<TopBar title="Recording" />, createTestBridge({ getBackendStatus: vi.fn(async () => readyBackend) }))
 
-    expect(await screen.findByText('Local backend ready')).toBeInTheDocument()
+    expect(await screen.findByText('Idle')).toBeInTheDocument()
+    expect(screen.queryByText(/backend|local bridge/i)).not.toBeInTheDocument()
   })
 
   it('labels browser mode as a mock backend instead of a local backend', async () => {
     renderWithBridge(<TopBar title="Recording" />, createTestBridge({ getBackendStatus: vi.fn(async () => browserMockBackend) }))
 
-    expect(await screen.findByText('Mock backend')).toBeInTheDocument()
+    expect(await screen.findByText('Browser preview with simulated data')).toBeInTheDocument()
     expect(screen.queryByText('Local backend ready')).not.toBeInTheDocument()
   })
 
   it('disables recording when the local backend is unavailable', async () => {
     renderWithBridge(<RecordingPage />, createTestBridge({ getBackendStatus: vi.fn(async () => notRunningBackend) }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Backend not running/i)
+    expect(await screen.findByText('Dictation is paused')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Resume dictation' })).toBeEnabled()
     expect(await screen.findByRole('button', { name: /start recording/i })).toBeDisabled()
+  })
+
+  it('keeps launch diagnostics out of Recording and retries in place', async () => {
+    const failed: BackendStatus = { ...notRunningBackend, status: 'error', message: 'Backend sidecar not found. Run npm run build:backend.' }
+    const bridge = createTestBridge({ getBackendStatus: vi.fn(async () => failed) })
+    renderWithBridge(<><TopBar title="Recording" /><RecordingPage /></>, bridge)
+    const retry = await screen.findByRole('button', { name: 'Try again' })
+    expect(screen.getByRole('button', { name: 'Get installer' })).toBeEnabled()
+    expect(screen.queryByText(/backend|sidecar|npm|local bridge/i)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Start recording' })).toBeDisabled()
+    await userEvent.click(retry)
+    expect(bridge.startBackend).toHaveBeenCalledOnce()
+    expect(bridge.restartBackend).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Start recording' })).toBeEnabled()
+    expect(screen.queryByText('Try again')).not.toBeInTheDocument()
+  })
+
+  it('keeps the last text but hides stale connection errors during recovery', async () => {
+    const bridge = createTestBridge({ onState: (listener) => {
+      listener({ ...idleState, connected: false, connection_error: 'os error 10061', latestTranscript: 'Last text' })
+      return () => {}
+    } })
+    renderWithBridge(<RecordingPage />, bridge)
+    expect(await screen.findByText('Reconnecting to dictation…')).toBeInTheDocument()
+    expect(screen.getByText('Last text')).toBeInTheDocument()
+    expect(screen.queryByText(/10061/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(bridge.startBackend).not.toHaveBeenCalled()
   })
 
   it('starts, restarts, and stops the backend from Help/About', async () => {

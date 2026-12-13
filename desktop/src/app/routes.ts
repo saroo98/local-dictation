@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react'
+import type { useAppUpdates } from './useAppUpdates'
 import { Download, HelpCircle, History, Mic, Settings, SquareStack } from 'lucide-react'
 
 import { ExportsPage } from '@/pages/ExportsPage'
@@ -11,6 +12,7 @@ import { SettingsPage } from '@/pages/SettingsPage'
 export type RouteId = 'recording' | 'history' | 'models' | 'settings' | 'exports' | 'help'
 
 export interface RoutePageProps {
+  updates?: ReturnType<typeof useAppUpdates>
   onNavigate?: (route: RouteId) => void
 }
 

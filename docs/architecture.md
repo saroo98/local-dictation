@@ -46,6 +46,29 @@ runs outside short manager locks. Native single-instance handling prevents
 another shell from creating an app session. Startup reserves one backend
 operation after the single-instance check and before creating the webviews.
 
+Windows waits for the managed launcher's exit, then checks that the whole job
+has stopped. After a failed launch or unexpected exit the shell retries after
+0.5, 2 and 8 seconds, even with the main window hidden. A healthy run of at
+least a minute resets the retry budget. A manual stop or quit cancels pending
+retries. A missed health check alone never causes a running process to be killed.
+The Recording page offers a retry after repeated failures. Help/About keeps
+the process controls and log path under Advanced diagnostics.
+
+## Release notifications
+
+The native main window reads the installed version from Tauri and checks
+[GitHub's latest stable release](https://api.github.com/repos/saroo98/local-dictation/releases/latest).
+The first automatic check is delayed by 12 seconds after the window becomes
+visible. An hourly timer checks whether 24 hours have elapsed since success.
+Hiding the window cancels the timer. Help/About also supports manual checks
+and an opt-out. The webview stores the preference, last success time, available
+version and last notified version locally. The request omits credentials and
+referrer, refuses redirects and times out after ten seconds. No text, settings
+or audio are included. A native command opens the fixed GitHub Releases URL
+in the default browser. Installation remains a user action.
+
+## Recording and transcription
+
 Python owns recording state, settings, models and history. It starts the control
 service before model/microphone initialization and exposes loading, resource
 readiness and distinct failures. Settings patches are serialized; candidate

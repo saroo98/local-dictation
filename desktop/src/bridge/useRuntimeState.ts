@@ -18,7 +18,7 @@ export function useRuntimeState() {
   const visibleState = backendReady || !state ? state : {
     ...state,
     connected: false,
-    connection_error: backend?.backendStatus?.message ?? 'Backend unavailable.',
+    connection_error: backend?.backendStatus?.status === 'starting' ? 'Preparing dictation…' : 'Dictation is unavailable. Open Recording to try again.',
   }
-  return { state: visibleState, backendReady, backendStatus: backend?.backendStatus ?? null }
+  return { state: visibleState, backendReady, startBackend: backend?.startBackend, backendStatus: backend?.backendStatus ?? null }
 }
