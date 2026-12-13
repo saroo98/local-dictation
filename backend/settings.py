@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import config
 import persistence
+import turbo
 
 SETTINGS_FILE = config.SETTINGS_FILE
 settings_lock = threading.RLock()
@@ -17,6 +18,8 @@ LANGUAGE_CHOICES = ["English (US)", "Auto Detect", "Kurdish", "Persian", "Arabic
 STARTER_MODEL = "Starter English"
 STARTER_MODEL_ID = "onnx-community/moonshine-tiny-ONNX"
 STARTER_FILES = ("config.json", "tokenizer.json", "encoder.onnx", "decoder.onnx")
+TURBO_MODEL = "Turbo Q5"
+TURBO_MODEL_NAME = "Whisper large-v3-turbo Q5"
 DEFAULT_MODEL_CHOICES = ["Fast", "Balanced", "High Accuracy"]
 OPTIONAL_MODEL_CHOICES = ["Ultra Fast English", "Compact Multilingual", "Medium Quality"]
 MODEL_CHOICES = DEFAULT_MODEL_CHOICES + OPTIONAL_MODEL_CHOICES
@@ -56,12 +59,12 @@ MODEL_TIER_TO_REPO: Dict[str, str] = {
 }
 
 MODEL_TIER_DESCRIPTIONS: Dict[str, str] = {
-    "Fast": "lowest latency, good for short notes",
-    "Balanced": "default; strong quality, quick",
-    "High Accuracy": "best quality, slower",
-    "Ultra Fast English": "fastest English-only model",
-    "Compact Multilingual": "small multilingual fallback",
-    "Medium Quality": "middle ground between base and large",
+    "Fast": "A multilingual Whisper model for short notes.",
+    "Balanced": "Whisper Turbo balances speed and accuracy across languages.",
+    "High Accuracy": "The full Whisper large-v3 model prioritizes accuracy.",
+    "Ultra Fast English": "A small English-only Whisper model. Auto Detect still transcribes in English.",
+    "Compact Multilingual": "A compact Whisper model for multiple languages and automatic language detection.",
+    "Medium Quality": "Whisper Medium supports multiple languages with a smaller download than High Accuracy.",
 }
 
 MODEL_TIER_EXPECTED_SIZE_TEXT: Dict[str, str] = {
@@ -154,10 +157,10 @@ def validate_settings(values: Dict[str, Any], *, registered: Sequence[Dict[str, 
         result["model_order"] = DEFAULT_SETTINGS["model_order"]
     if result.get("device_mode") not in DEVICE_MODE_CHOICES:
         result["device_mode"] = DEFAULT_SETTINGS["device_mode"]
-    # Keep an explicitly selected starter even if a later installation is missing its files.
+    # Preserve a saved local selection so missing files can be reported and restored.
     choice = result.get("model")
     if (
-        choice != STARTER_MODEL
+        choice not in (STARTER_MODEL, TURBO_MODEL)
         and choice not in MODEL_CHOICES
         and not custom_model_source(choice, result["custom_models"])
     ):
@@ -239,14 +242,23 @@ def is_starter_model(choice: str, custom_models=None) -> bool:
     return choice == STARTER_MODEL and custom_model_source(choice, custom_models) is None
 
 
+def is_turbo_model(choice: str, custom_models=None) -> bool:
+    return choice == TURBO_MODEL and custom_model_source(choice, custom_models) is None
+
+
 def validate_model_language(values: Dict[str, Any]) -> None:
-    if not is_starter_model(values.get("model", ""), values.get("custom_models")):
+    choice = values.get("model", "")
+    custom = values.get("custom_models")
+    device = values.get("device_mode", DEFAULT_SETTINGS["device_mode"])
+    if is_turbo_model(choice, custom) and device not in ("auto", "cuda"):
+        raise ValueError("Turbo Q5 requires an NVIDIA GPU. Choose Auto or CUDA, or select a different model.")
+    if not is_starter_model(choice, custom):
         return
     if values.get("language", DEFAULT_SETTINGS["language"]) != "English (US)":
         raise ValueError(
             "Starter English only supports English (US). Choose a multilingual model for other languages or Auto Detect."
         )
-    if values.get("device_mode", DEFAULT_SETTINGS["device_mode"]) not in ("auto", "cpu"):
+    if device not in ("auto", "cpu"):
         raise ValueError("Starter English runs on CPU. Choose Auto or CPU, or select a different model.")
 
 
@@ -269,6 +281,8 @@ def normalize_custom_models(value: Any, *, registered: Sequence[Dict[str, str]] 
         candidate = {"name": name, "source": source}
         if candidate not in registered:
             if is_starter_model(name, registered) and _starter_metadata() is not None:
+                continue
+            if is_turbo_model(name, registered) and turbo.available():
                 continue
             if not is_hugging_face_repo_id(source) and not is_valid_faster_whisper_model_dir(Path(source)):
                 continue
@@ -298,6 +312,13 @@ def model_choices(
     order: Optional[str] = None,
 ) -> List[str]:
     choices = list(MODEL_CHOICES_BY_ORDER.get(order or "", MODEL_CHOICES))
+    if is_turbo_model(TURBO_MODEL, custom_models) and turbo.available():
+        if order == "Speed":
+            choices.insert(0, TURBO_MODEL)
+        elif order == "Accuracy":
+            choices.insert(choices.index("Balanced") + 1, TURBO_MODEL)
+        else:
+            choices.append(TURBO_MODEL)
     if is_starter_model(STARTER_MODEL, custom_models) and _starter_metadata() is not None:
         choices.insert(0 if order == "Speed" else len(choices), STARTER_MODEL)
     for item in custom_model_items(custom_models):
@@ -404,6 +425,8 @@ def model_tier_to_name(
         return custom_source
     if model_choice == STARTER_MODEL:
         return STARTER_MODEL_ID
+    if model_choice == TURBO_MODEL:
+        return TURBO_MODEL_NAME
     return MODEL_TIER_TO_NAME.get(model_choice, "large-v3-turbo")
 
 
@@ -414,7 +437,7 @@ def model_tier_to_repo(
     custom_source = custom_model_source(model_choice, custom_models)
     if custom_source and is_hugging_face_repo_id(custom_source):
         return custom_source
-    if model_choice == STARTER_MODEL:
+    if model_choice in (STARTER_MODEL, TURBO_MODEL):
         return ""
     return MODEL_TIER_TO_REPO.get(model_choice, MODEL_TIER_TO_REPO["Balanced"])
 
@@ -479,6 +502,10 @@ def repo_has_model_files(repo_dir: Path, revision: str) -> bool:
 
 def local_model_path(choice: str, custom_models=None, cache_root: Optional[Path] = None) -> Path:
     source = custom_model_source(choice, custom_models)
+    if choice == TURBO_MODEL and not source:
+        if not turbo.available():
+            raise ValueError("Turbo Q5 is missing or incomplete. Restore the add-on or select another model.")
+        return turbo.pack_dir()
     if choice == STARTER_MODEL and not source:
         path = starter_model_dir()
         if _starter_metadata(path) is None:
@@ -507,26 +534,37 @@ def model_tier_details(
     custom_source = custom_model_source(model_choice, custom_models)
 
     starter = model_choice == STARTER_MODEL and not custom_source
-    if starter or (custom_source and not is_hugging_face_repo_id(custom_source)):
-        model_path = starter_model_dir() if starter else Path(custom_source)
-        marker = _starter_metadata(model_path) if starter else None
-        available = marker is not None if starter else is_valid_faster_whisper_model_dir(model_path)
+    turbo_q5 = model_choice == TURBO_MODEL and not custom_source
+    if starter or turbo_q5 or (custom_source and not is_hugging_face_repo_id(custom_source)):
+        revision = "local folder"
+        if starter:
+            model_path = starter_model_dir()
+            marker = _starter_metadata(model_path)
+            available = marker is not None
+            if marker:
+                revision = marker["revision"]
+            description = "Moonshine Tiny is included for offline English dictation on CPU."
+        elif turbo_q5:
+            model_path = turbo.pack_dir()
+            available = turbo.available()
+            description = "Offline multilingual Whisper Turbo for NVIDIA GPUs. Choose Auto or CUDA."
+        else:
+            model_path = Path(custom_source)
+            available = is_valid_faster_whisper_model_dir(model_path)
+            description = "custom local faster-whisper model"
         size_bytes = directory_size_bytes(model_path) if available else 0
         return {
             "tier": model_choice,
-            "model_name": STARTER_MODEL_ID if starter else custom_source,
+            "model_name": model_tier_to_name(model_choice, custom_models),
             "repo_id": "",
-            "description": (
-                "Moonshine Tiny is included for offline English dictation on CPU."
-                if starter else "custom local faster-whisper model"
-            ),
+            "description": description,
             "cache_dir": str(model_path),
             "available": available,
-            "revision": marker["revision"] if marker else "local folder",
+            "revision": revision,
             "size_bytes": size_bytes,
             "size_text": format_size(size_bytes),
             "source_type": "local",
-            "custom": not starter,
+            "custom": bool(custom_source),
         }
 
     tier = model_choice if custom_source or model_choice in MODEL_CHOICES else DEFAULT_SETTINGS["model"]

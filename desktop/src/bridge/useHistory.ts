@@ -10,6 +10,9 @@ export function useHistory(bridge: Bridge, canRead: boolean, revision = 0) {
   const [attempt, refresh] = useReducer((value: number) => value + 1, 0)
   const activeRead = useRef<{ revision: number } | null>(null)
 
+  // A restarted backend can reuse the previous history revision.
+  if (!canRead && snapshot) setSnapshot(null)
+
   useEffect(() => {
     if (!canRead) return
     const stop = observeWindowVisibility((visible) => {

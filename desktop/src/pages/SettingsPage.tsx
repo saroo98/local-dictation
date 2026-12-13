@@ -16,11 +16,16 @@ import { deviceModeChoices, languageChoices, textFormatChoices } from '@/fixture
 import { themeModes, themePresets } from '@/theme/theme-presets'
 import { useTheme } from '@/theme/use-theme'
 import { validHotkey } from '@/lib/hotkey'
-import { isBundledStarter, orderedModels } from '@/lib/models'
+import { localModelTier, orderedModels } from '@/lib/models'
 
 const starterDeviceChoices = deviceModeChoices.map((choice) =>
   choice.value === 'auto' ? { ...choice, label: 'Auto (CPU)' } : choice,
 )
+const turboDeviceChoices = deviceModeChoices.map((choice) => {
+  if (choice.value === 'auto') return { ...choice, label: 'Auto (CUDA only)' }
+  if (choice.value === 'cpu') return { ...choice, disabled: true }
+  return choice
+})
 
 export function SettingsPage() {
   const bridge = useBridge()
@@ -108,13 +113,26 @@ export function SettingsPage() {
   )
 
   const selectedModel = models.find((model) => model.tier === settings.model)
-  const starter = selectedModel ? isBundledStarter(selectedModel)
-    : settings.model === 'Starter English' && !settings.custom_models.some((item) => item.name === settings.model)
+  const localTier = localModelTier(selectedModel, settings)
+  const starter = localTier === 'Starter English'
+  const turbo = localTier === 'Turbo Q5'
   const ultra = selectedModel?.tier === 'Ultra Fast English' && selectedModel.source_type === 'builtin' && !selectedModel.custom
   const incompatible = settings.language !== 'English (US)' && (starter || (ultra && settings.language !== 'Auto Detect'))
   const unchangedUltra = ultra && settings.model === state?.activeModel && settings.language === state.activeLanguage
-  const incompatibleDevice = starter && settings.device_mode === 'cuda'
+  const incompatibleDevice = (starter && settings.device_mode === 'cuda') || (turbo && settings.device_mode === 'cpu')
   const saveDisabled = formDisabled || browsing || incompatibleDevice || (incompatible && !unchangedUltra)
+  let modelHelp
+  if (turbo && !selectedModel?.available && models.length) {
+    modelHelp = 'Restore the Turbo Q5 add-on or choose another installed model.'
+  } else if (starter && !selectedModel && models.length) {
+    modelHelp = 'Repair the installation to restore Starter English or select another installed model.'
+  } else if (selectedModel && !selectedModel.available) {
+    modelHelp = selectedModel.source_type === 'local'
+      ? 'Restore the model folder, then choose Check folders again on Models.'
+      : `Download ${selectedModel.tier} on Models before using it.`
+  } else if (!incompatible && !incompatibleDevice && state?.recording_ready === false && !state.loading && settings.model === state.activeModel && selectedModel?.available) {
+    modelHelp = 'This model is already selected. Choose Retry resources on Models to load it and check your microphone.'
+  }
 
   async function saveChanges() {
     if (!settings || savePending.current || saveDisabled) return
@@ -170,9 +188,7 @@ export function SettingsPage() {
           <SettingsField
             id="model"
             label="Model"
-            help={!incompatible && !incompatibleDevice && state?.recording_ready === false && !state.loading && settings.model === state.activeModel && selectedModel?.available
-              ? 'This model is already selected. Choose Retry resources on Models to load it and check your microphone.'
-              : undefined}
+            help={modelHelp}
           >
             <SimpleSelect
               id="model"
@@ -197,19 +213,21 @@ export function SettingsPage() {
           <SettingsField
             id="device-mode"
             label="Device"
-            help={starter ? undefined : 'Auto tries CUDA first, then falls back to CPU. CUDA mode reports an error instead of silently falling back.'}
+            help={starter || turbo ? undefined : 'Auto tries CUDA first, then falls back to CPU. CUDA mode reports an error instead of silently falling back.'}
           >
             <SimpleSelect
               id="device-mode"
               ariaLabel="Device"
               value={settings.device_mode}
               onValueChange={(deviceMode) => edit('device_mode', deviceMode as DeviceMode)}
-              options={starter ? starterDeviceChoices : deviceModeChoices}
+              options={starter ? starterDeviceChoices : turbo ? turboDeviceChoices : deviceModeChoices}
             />
           </SettingsField>
-          {starter && (
+          {(starter || turbo) && (
             <p role={incompatibleDevice ? 'alert' : undefined} className={incompatibleDevice ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>
-              Starter English runs on CPU. Choose Auto or CPU only.
+              {turbo
+                ? 'Turbo Q5 requires an NVIDIA GPU for all languages. Choose Auto or CUDA. Auto has no CPU fallback.'
+                : 'Starter English runs on CPU. Choose Auto or CPU only.'}
             </p>
           )}
         </SettingsSection>

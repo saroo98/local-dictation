@@ -464,29 +464,27 @@ mod tests {
         }
     }
 
+    impl ManagedTree {
+        pub(crate) fn test_fixture(role: &str) -> Self {
+            let executable = std::env::current_exe().unwrap();
+            Self::spawn(
+                &executable,
+                &[
+                    OsString::from("--exact"),
+                    OsString::from("windows_native::tests::controlled_process_fixture"),
+                    OsString::from("--ignored"),
+                ],
+                executable.parent().unwrap(),
+                &[("LOCAL_DICTATION_TEST_PROCESS", role)],
+            )
+            .unwrap()
+        }
+    }
+
     #[test]
     fn job_tracks_worker_after_parent_exit_and_terminates_only_its_tree() {
-        let executable = std::env::current_exe().unwrap();
-        let workdir = executable.parent().unwrap();
-        let args = [
-            OsString::from("--exact"),
-            OsString::from("windows_native::tests::controlled_process_fixture"),
-            OsString::from("--ignored"),
-        ];
-        let tree = ManagedTree::spawn(
-            &executable,
-            &args,
-            workdir,
-            &[("LOCAL_DICTATION_TEST_PROCESS", "parent")],
-        )
-        .unwrap();
-        let independent = ManagedTree::spawn(
-            &executable,
-            &args,
-            workdir,
-            &[("LOCAL_DICTATION_TEST_PROCESS", "worker")],
-        )
-        .unwrap();
+        let tree = ManagedTree::test_fixture("parent");
+        let independent = ManagedTree::test_fixture("worker");
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             if tree.exit_description().unwrap() != "exit code 259" {

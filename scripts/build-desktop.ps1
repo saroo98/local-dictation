@@ -45,7 +45,7 @@ try {
         throw "Unexpected CUDA libraries in the Python runtime. Check the pinned backend wheels."
     }
     foreach ($RequiredFile in @("base_library.zip", "python3[0-9]*.dll", "ctranslate2.dll", "libportaudio64bit.dll",
-            "silero_vad_v6.onnx", "tokenizers.pyd", "onnxruntime.dll", "onnxruntime_providers_shared.dll")) {
+            "silero_vad_v6.onnx", "tokenizers.pyd", "onnxruntime_pybind11_state.pyd", "onnxruntime_providers_shared.dll")) {
         if (-not ($RuntimeFiles.Name -like $RequiredFile)) {
             throw "Backend runtime missing $RequiredFile. Rebuild the sidecar before packaging."
         }

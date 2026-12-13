@@ -89,15 +89,24 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--shell", action="store_true", help="Launch desktop executable instead of sidecar")
-    parser.add_argument("--starter", action="store_true", help="Use an empty model cache and require offline English readiness")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--starter", action="store_true", help="Use an empty model cache and require offline English readiness")
+    source.add_argument("--turbo", action="store_true", help="Require the installed NVIDIA Turbo Q5 add-on")
     parser.add_argument("--memory", action="store_true", help="Include backend working set on Windows (requires psutil)")
     parser.add_argument("--device", choices=["cpu", "cuda", "auto"], default="auto")
     parser.add_argument("--runs", type=int, default=5)
     args = parser.parse_args()
     if args.starter and args.device == "cuda":
         parser.error("Starter English requires CPU or Auto.")
+    if args.turbo and args.device == "cpu":
+        parser.error("Turbo Q5 requires CUDA or Auto.")
     with TemporaryDirectory() as profile:
-        Path(profile, "settings.json").write_text(json.dumps({"device_mode": args.device, "hotkey": ""}))
+        settings = {"device_mode": args.device, "hotkey": ""}
+        if args.turbo:
+            settings["model"] = "Turbo Q5"
+        Path(profile, "settings.json").write_text(json.dumps(settings))
         for run in range(1, args.runs + 1):
             result = measure(args.binary.resolve(strict=True), profile, args.shell, args.memory, args.starter)
+            if args.turbo and (result["model"] != "Turbo Q5" or result["device"] != "cuda"):
+                raise RuntimeError("Launch did not use Turbo Q5 on CUDA.")
             print(json.dumps(dict(launch=run, **result)), flush=True)

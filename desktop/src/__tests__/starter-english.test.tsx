@@ -17,10 +17,15 @@ const starter: ModelInfo = {
   description: 'Included for English-only dictation.',
 }
 
-function renderPages(model: ModelInfo | null = starter, selected = defaultSettings.model) {
+const turbo: ModelInfo = {
+  ...starter, tier: 'Turbo Q5', model_name: 'turbo', size_text: '512 MB',
+  cache_dir: 'turbo-folder', description: 'Local multilingual model.',
+}
+
+function renderPages(model: ModelInfo | null = starter, selected = defaultSettings.model, customModels = defaultSettings.custom_models) {
   const user = userEvent.setup()
   const bridge = createMockBridge()
-  const settings = { ...defaultSettings, language: 'Persian', model: selected }
+  const settings = { ...defaultSettings, language: 'Persian', model: selected, custom_models: customModels }
   const subscribe = bridge.onState
   vi.spyOn(bridge, 'onState').mockImplementation((listener) => subscribe((state) => {
     listener({ ...state, activeModel: selected, activeLanguage: settings.language })
@@ -117,5 +122,71 @@ describe('optional bundled English model', () => {
     await user.type(await screen.findByLabelText('Save Location'), 'output')
     await user.click(screen.getByRole('button', { name: 'Save changes' }))
     expect(save).toHaveBeenCalledExactlyOnceWith({ save_location: 'output' }, { recover: true })
+  })
+})
+
+describe('Turbo Q5 add-on', () => {
+  it('shows the installed add-on without folder controls and uses CUDA for Auto in Persian', async () => {
+    const { user, save, select } = renderPages(turbo)
+    const card = (await screen.findByText('Turbo Q5 (512 MB)')).closest<HTMLElement>('[data-testid="model-card"]')!
+    expect(card).toHaveTextContent('Installed')
+    expect(card).toHaveTextContent('NVIDIA GPU')
+    expect(card).not.toHaveTextContent(turbo.cache_dir)
+    expect(within(card).queryByRole('button')).not.toBeInTheDocument()
+    await select('Model', /Turbo Q5/)
+    expect(screen.getByLabelText('Input Language')).toHaveTextContent('Persian')
+    expect(screen.getByLabelText('Device')).toHaveTextContent('Auto (CUDA only)')
+    expect(screen.getByText(/no CPU fallback/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(save).toHaveBeenCalledExactlyOnceWith({ model: turbo.tier }, { recover: true })
+  })
+
+  it('blocks inherited CPU mode while allowing a switch to CUDA or another model', async () => {
+    const { user, select, save } = renderPages(turbo)
+    await select('Device', /CPU only/)
+    await select('Model', /Turbo Q5/)
+    const button = screen.getByRole('button', { name: 'Save changes' })
+    expect(button).toBeDisabled()
+    expect(screen.getByRole('alert')).toHaveTextContent(/NVIDIA GPU.*all languages.*Auto or CUDA/)
+    await select('Model', /Balanced/)
+    expect(button).toBeEnabled()
+    expect(screen.getByLabelText('Device')).toHaveTextContent('CPU only')
+    await select('Model', /Turbo Q5/)
+    await user.click(screen.getByLabelText('Device'))
+    expect(await screen.findByRole('option', { name: 'CPU only' })).toHaveAttribute('aria-disabled', 'true')
+    await user.click(screen.getByRole('option', { name: /^CUDA/ }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await user.click(button)
+    expect(save).toHaveBeenCalledExactlyOnceWith({ model: turbo.tier, device_mode: 'cuda' }, { recover: true })
+  })
+
+  it('keeps folder controls and CPU mode for a custom model with the same name', async () => {
+    const { user, select, save } = renderPages({ ...turbo, custom: true })
+    const card = (await screen.findByText('Turbo Q5 (512 MB)')).closest<HTMLElement>('[data-testid="model-card"]')!
+    expect(within(card).getByRole('button', { name: 'Open folder' })).toBeEnabled()
+    expect(within(card).getByRole('button', { name: 'Copy path' })).toBeEnabled()
+    await select('Model', /Turbo Q5/)
+    await select('Device', /CPU only/)
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(save).toHaveBeenCalledExactlyOnceWith({ model: turbo.tier, device_mode: 'cpu' }, { recover: true })
+  })
+
+  it('honors an existing custom registration even when its folder is absent from the model list', async () => {
+    const { user, save, select } = renderPages(null, turbo.tier, [{ name: turbo.tier, source: 'custom-folder' }])
+    await screen.findByText('Turbo Q5 (unavailable)')
+    expect(screen.queryByText(/Restore the Turbo Q5 add-on/)).not.toBeInTheDocument()
+    await select('Device', /CPU only/)
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(save).toHaveBeenCalledExactlyOnceWith({ device_mode: 'cpu' }, { recover: true })
+  })
+
+  it.each([false, true])('guides replacement of a missing add-on (listed=%s)', async (listed) => {
+    const { user, save, select } = renderPages(listed ? { ...turbo, available: false } : null, turbo.tier)
+    expect(await screen.findByText('Turbo Q5 (unavailable)')).toBeInTheDocument()
+    expect(screen.getByText(/Restore the Turbo Q5 add-on or choose another installed model/)).toBeInTheDocument()
+    await select('Model', /Balanced/)
+    expect(screen.queryByText(/Turbo Q5/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(save).toHaveBeenCalledExactlyOnceWith({ model: 'Balanced' }, { recover: true })
   })
 })

@@ -168,6 +168,29 @@ describe('bridge reliability', () => {
     } finally { off() }
   })
 
+  it('keeps a newer shortcut stop when the start acknowledgement arrives late', async () => {
+    let acknowledge!: (response: string) => void
+    const recording = { ...idle, state_revision: 1, recording: true, status: 'recording' }
+    const stopped = { ...idle, state_revision: 2, transcribing: true, status: 'transcribing' }
+    invokeMock.mockResolvedValueOnce(JSON.stringify({ ok: true, data: { ...idle, state_revision: 0 } }))
+      .mockImplementationOnce(() => new Promise<string>((resolve) => { acknowledge = resolve }))
+      .mockResolvedValue(JSON.stringify({ ok: true, data: stopped }))
+    const bridge = createPythonBridge()
+    const listener = vi.fn()
+    const off = bridge.onState(listener)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      const start = bridge.startRecording()
+      await vi.advanceTimersByTimeAsync(25)
+      expect(listener).toHaveBeenLastCalledWith(expect.objectContaining(stopped))
+      acknowledge(JSON.stringify({ ok: true, data: { accepted: true, state: recording } }))
+      await start
+      await vi.advanceTimersByTimeAsync(25)
+      expect(listener.mock.calls.map(([state]) => state.status)).toEqual(['idle', 'transcribing'])
+      expect(requestedArgs().at(-1)).toEqual({ after_revision: 2 })
+    } finally { off() }
+  })
+
   it('does not return a stale in-flight snapshot to a reader after an action', async () => {
     let finish!: (value: string) => void
     const recording = { ...idle, recording: true, status: 'recording' }

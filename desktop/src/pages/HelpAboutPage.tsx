@@ -20,6 +20,9 @@ export function HelpAboutPage() {
   const actionPending = useRef(false)
   const isBrowserMock = backendStatus?.health?.backend_owner === 'browser-mock'
   const backendBusy = pending || backendStatus?.status === 'starting' || backendStatus?.status === 'stopping'
+  const health = backendStatus?.health
+  const model = state?.connected === false ? undefined : state?.activeModel ?? health?.model
+  const device = model && health?.model === model ? health.device : undefined
 
   useEffect(() => {
     if (!isTauriRuntime()) return
@@ -92,11 +95,11 @@ export function HelpAboutPage() {
                 </div>
                 <div>
                   <dt className="text-xs uppercase tracking-wide">Model</dt>
-                  <dd>{backendStatus?.health?.model ?? 'unknown'}</dd>
+                  <dd>{model ?? 'unknown'}</dd>
                 </div>
                 <div>
                   <dt className="text-xs uppercase tracking-wide">Device</dt>
-                  <dd>{backendStatus?.health?.device ?? 'unknown'}</dd>
+                  <dd>{device ?? 'unknown'}</dd>
                 </div>
               </dl>
               <p className="mt-3 break-all text-xs text-muted-foreground">Log: {backendStatus?.log_path ?? 'C:\\local-dictation\\dictation_debug.log'}</p>

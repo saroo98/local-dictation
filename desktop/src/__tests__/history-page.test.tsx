@@ -36,6 +36,30 @@ describe('history page', () => {
     expect(history).toHaveBeenCalledTimes(2)
   })
 
+  it('does not offer old copies when a restarted backend reuses the history revision', async () => {
+    const bridge = createMockBridge()
+    const state = await bridge.getState()
+    let notify!: Parameters<typeof bridge.onState>[0]
+    vi.spyOn(bridge, 'onState').mockImplementation((listener) => {
+      notify = listener
+      listener(state)
+      return () => {}
+    })
+    let fail!: (error: Error) => void
+    const history = vi.spyOn(bridge, 'getHistory')
+    render(<BridgeContext.Provider value={bridge}><HistoryPage /></BridgeContext.Provider>)
+    await screen.findByText(/project update/i)
+    history.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    act(() => notify({ ...state, connected: false }))
+    act(() => notify(state))
+    expect(history).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText(/project update/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /copy transcript/i })).not.toBeInTheDocument()
+    await act(async () => { fail(new Error('History unavailable')) })
+    expect(screen.getByRole('alert')).toHaveTextContent('History unavailable')
+    expect(screen.queryByRole('button', { name: /copy transcript/i })).not.toBeInTheDocument()
+  })
+
   it('ignores a late history read from before a successful Clear without a new state snapshot', async () => {
     const bridge = createMockBridge()
     const entries = await bridge.getHistory()

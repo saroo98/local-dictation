@@ -65,10 +65,32 @@ def add_nvidia_dll_dirs() -> None:
 
 add_nvidia_dll_dirs()
 
+
+def cpu_cache_mb() -> int:
+    """Allow a full Whisper encoder workspace only on Windows hosts with RAM to spare."""
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [
+            ("length", wintypes.DWORD), ("load_percent", wintypes.DWORD),
+            ("total_physical", ctypes.c_uint64), ("available_physical", ctypes.c_uint64),
+            ("total_pagefile", ctypes.c_uint64), ("available_pagefile", ctypes.c_uint64),
+            ("total_virtual", ctypes.c_uint64), ("available_virtual", ctypes.c_uint64),
+            ("available_extended", ctypes.c_uint64),
+        ]
+
+    status = MemoryStatus(ctypes.sizeof(MemoryStatus))
+    try:
+        if (ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+                and status.available_physical >= 8 * 1024**3 and status.load_percent < 70):
+            return 512
+    except (AttributeError, OSError):
+        pass
+    return 64
+
+
 # Bound worker spin after inference and reuse short-lived CPU buffers.
 os.environ.setdefault("KMP_BLOCKTIME", "1")
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
-os.environ.setdefault("CT2_CPU_ALLOCATOR_CACHE_MB", "64")
+os.environ.setdefault("CT2_CPU_ALLOCATOR_CACHE_MB", str(cpu_cache_mb()))
 
 
 import config
@@ -77,6 +99,7 @@ import icons
 import settings
 import persistence
 from starter import StarterEnglish
+from turbo import Turbo
 import numpy as np
 import pyautogui
 import pyperclip
@@ -164,7 +187,7 @@ left_button_down = False
 long_press_quit_triggered = False
 
 active_device = "unknown"
-model: Optional[WhisperModel | StarterEnglish] = None
+model: Optional[WhisperModel | StarterEnglish | Turbo] = None
 control_stop_event: Optional[threading.Event] = None
 history_panel: Optional[tk.Toplevel] = None
 quick_history_popover: Optional[tk.Toplevel] = None
@@ -1052,6 +1075,11 @@ def control_models_data(args: dict) -> List[dict]:
     return models
 
 
+def model_ready() -> bool:
+    current = model
+    return current is not None and (not isinstance(current, Turbo) or current.alive())
+
+
 def microphone_active() -> bool:
     stream = audio_stream
     try:
@@ -1081,11 +1109,12 @@ def control_state_data(*, include_transcript: bool = True, after_revision: int |
         last_was_empty = no_speech
         transcript = latest_transcript if include_transcript else None
         is_loading = loading
-        ready = is_recording or (not is_loading and model is not None and microphone_active())
+        ready = is_recording or (not is_loading and model_ready() and microphone_active())
         error = " ".join(filter(None, (operation_error, history_write_error)))
         error = error or persistence.read_errors.get(config.SETTINGS_FILE, "") or persistence.read_errors.get(config.TRANSCRIPT_HISTORY_FILE, "")
-        if not ready and not is_loading and model is not None and not error:
-            error = "Microphone unavailable. Check the input device and retry recording resources."
+        if not ready and not is_loading and not is_transcribing and model is not None and not error:
+            error = ("Microphone unavailable. Check the input device and retry recording resources."
+                     if model_ready() else "Turbo Q5 stopped. Retry recording resources or select another model.")
 
     return {
         "state_revision": revision,
@@ -1199,7 +1228,7 @@ def control_set_settings(args: dict) -> dict:
                 mode == active_device or (mode == 'auto' and (active_device == 'cuda' or isinstance(model, StarterEnglish)))
             )
         )
-        reload_needed = model_changed or device_changed or (model is None and 'model' in requested)
+        reload_needed = model_changed or device_changed or ('model' in requested and not model_ready())
         if cleaned['model'] != previous['model'] and not settings.model_is_available_locally(cleaned['model'], custom_models=cleaned.get('custom_models')):
             raise ValueError(f"Model is not installed locally: {cleaned['model']}")
         with state_lock:
@@ -1268,7 +1297,7 @@ def control_schedule_recording_action(command: str) -> dict:
         with state_lock:
             if loading:
                 raise ValueError("Resources are loading. Please wait.")
-            if not recording and command != "stop-recording" and (model is None or not microphone_active()):
+            if not recording and command != "stop-recording" and (not model_ready() or not microphone_active()):
                 raise ValueError(operation_error or "Model or microphone is unavailable. Retry initialization.")
             if command == "start-recording":
                 if transcribing:
@@ -1351,6 +1380,8 @@ def control_download_model(args: dict) -> dict:
         raise ValueError("Unknown model choice.")
     if settings.is_starter_model(choice, SETTINGS.get("custom_models")):
         raise ValueError("Starter English is included with the app.")
+    if settings.is_turbo_model(choice, SETTINGS.get("custom_models")):
+        raise ValueError("Turbo Q5 is a separately installed local add-on.")
 
     with model_download_status_lock:
         if model_download_status.get(choice, {}).get('status') == 'downloading':
@@ -1381,7 +1412,7 @@ def control_download_model(args: dict) -> dict:
 
 def model_path_for_choice(choice: str, *, for_open: bool = False) -> str:
     custom = SETTINGS.get("custom_models")
-    if settings.is_starter_model(choice, custom):
+    if settings.is_starter_model(choice, custom) or settings.is_turbo_model(choice, custom):
         return str(settings.local_model_path(choice, custom))
     source = settings.custom_model_source(choice, custom)
     if source and not settings.is_hugging_face_repo_id(source):
@@ -1815,6 +1846,15 @@ def memory_exhausted(exc: Exception) -> bool:
 
 def build_model(values: dict) -> tuple:
     settings.validate_model_language(values)
+    if settings.is_turbo_model(values.get("model"), values.get("custom_models")):
+        candidate = Turbo()
+        # Check the GPU kernels before committing a model switch.
+        try:
+            candidate.transcribe(np.zeros(config.SAMPLE_RATE // 4, dtype=np.float32), "en", warmup=True)
+        except Exception:
+            candidate.close()
+            raise
+        return candidate, "cuda"
     if settings.is_starter_model(values.get("model"), values.get("custom_models")):
         path = settings.local_model_path(values["model"], values.get("custom_models"))
         return StarterEnglish(path, threads=min(4, os.cpu_count() or 1)), "cpu"
@@ -1852,7 +1892,7 @@ def build_model(values: dict) -> tuple:
     return loaded_model, 'cpu'
 
 
-def load_model() -> WhisperModel | StarterEnglish:
+def load_model() -> WhisperModel | StarterEnglish | Turbo:
     global active_device
     loaded_model, device = build_model(dict(SETTINGS))
     active_device = device
@@ -2104,6 +2144,15 @@ def transcribe_audio(audio: np.ndarray) -> str:
         log("Audio too quiet; ignoring.")
         return ""
 
+    if isinstance(current, Turbo):
+        try:
+            return current.transcribe(audio, effective_language())
+        except RuntimeError:
+            with state_lock:
+                if model is current:
+                    model, active_device = None, "unknown"
+            raise
+
     try:
         return decode_transcript(current, audio)
     except (RuntimeError, MemoryError) as exc:
@@ -2196,7 +2245,7 @@ def start_recording(source: str = "unknown") -> bool:
     with state_lock:
         if recording or transcribing or loading or shutting_down:
             return False
-        if model is None or not microphone_active():
+        if not model_ready() or not microphone_active():
             operation_error = operation_error or "Recording is unavailable. Check the model and microphone, then retry initialization."
             return False
 
@@ -4532,11 +4581,17 @@ def element_is_writable(element, module) -> bool:
             return False
 
 
-def focused_control_id(click_point):
+def focused_control_id(click_point, *, require_focus=True):
     from comtypes import client
 
     module = client.GetModule("UIAutomationCore.dll")
     automation = client.CreateObject(module.CUIAutomation, interface=module.IUIAutomation)
+    if click_point is not None and not require_focus:
+        # Focus may still be moving on mouse-up. Remember only the writable control under the pointer.
+        clicked = automation.ElementFromPoint(module.tagPOINT(*click_point))
+        if clicked is None or not element_is_writable(clicked, module):
+            return None
+        return tuple(clicked.GetRuntimeId())
     element = automation.GetFocusedElement()
     if element is None or not element_is_writable(element, module):
         return None
@@ -4548,7 +4603,7 @@ def focused_control_id(click_point):
     return runtime_id if element.CurrentHasKeyboardFocus else None
 
 
-def focused_editable_target(click_point: Optional[tuple[int, int]] = None):
+def focused_editable_target(click_point: Optional[tuple[int, int]] = None, *, require_focus=True):
     """Return window/control identity only when UI Automation proves writability."""
     if os.name != "nt" or comtypes is None:
         return None
@@ -4561,7 +4616,7 @@ def focused_editable_target(click_point: Optional[tuple[int, int]] = None):
             return None
         comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
         try:
-            runtime_id = focused_control_id(click_point)
+            runtime_id = focused_control_id(click_point, require_focus=require_focus)
         finally:
             comtypes.CoUninitialize()
         if runtime_id and user32.GetForegroundWindow() == hwnd:
@@ -4574,7 +4629,7 @@ def focused_editable_target(click_point: Optional[tuple[int, int]] = None):
 def start_target_lookup(request: PasteTarget) -> None:
     # UI Automation may block. Let inference and the mouse hook continue independently.
     def lookup() -> None:
-        identity = focused_editable_target(request.click_point)
+        identity = focused_editable_target(request.click_point, require_focus=request.click_point is None)
         with state_lock:
             if shutting_down or request is not paste_after_transcription:
                 return
@@ -4595,7 +4650,6 @@ def start_target_lookup(request: PasteTarget) -> None:
 
 CLIPBOARD_ERROR = "Clipboard unavailable. Text retained. Click a writable text field to retry."
 PASTE_ERROR = "Paste was not delivered. Text retained. Click a writable text field to retry."
-AUTO_PASTE_DELAY_SECONDS = 0.04
 
 
 def delivery_is_current(session_id: int, revision: int) -> bool:
@@ -4612,9 +4666,16 @@ def clipboard_sequence() -> int:
 
 def copy_transcript_for_paste(text: str) -> int:
     pyperclip.copy(text)
-    # Another app can replace the text between CloseClipboard and this sample.
-    sequence = clipboard_sequence()
-    return sequence if sequence and pyperclip.paste() == text else 0
+    return clipboard_sequence()
+
+
+def paste_target_matches(target, click_point) -> bool:
+    focused = focused_editable_target(click_point)
+    if click_point is not None and focused is None:
+        # Allow one more focus transition, never a different control.
+        time.sleep(config.PASTE_DELAY_SECONDS)
+        focused = focused_editable_target(click_point)
+    return focused == target
 
 
 def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
@@ -4631,19 +4692,16 @@ def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
             session_id = current_recording_session_id
         if revision is None:
             revision = history_revision
-        auto_paste = click_point is None and target is not None and sequence is not None
         retry_copy = retry_copy or sequence is None
         before = clipboard_sequence() if sequence is None else sequence
         if target is None:
             target = focused_editable_target(click_point)
         if target is None:
             return False
-        delay = AUTO_PASTE_DELAY_SECONDS if auto_paste else config.PASTE_DELAY_SECONDS
-        if ready_at:
-            delay = ready_at - time.monotonic()
+        delay = ready_at - time.monotonic() if ready_at else config.PASTE_DELAY_SECONDS
         if delay > 0:
             time.sleep(delay)
-        if retry_copy and target != focused_editable_target(click_point):
+        if retry_copy and not paste_target_matches(target, click_point):
             return False
         with state_lock:
             if not delivery_is_current(session_id, revision):
@@ -4656,7 +4714,15 @@ def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
                         return False
                     pending_clipboard_sequence = sequence
                     pending_clipboard_retry = False
-        if not sequence or target != focused_editable_target(click_point):
+        if not sequence or clipboard_sequence() != sequence:
+            return False
+        # Verify after sampling the sequence. A busy read can then retry without another write.
+        if pyperclip.paste() != text:
+            with state_lock:
+                if delivery_is_current(session_id, revision) and pending_clipboard_sequence == sequence:
+                    pending_clipboard_sequence = 0
+            return False
+        if not paste_target_matches(target, click_point):
             return False
         if clipboard_sequence() != sequence:
             return False
@@ -4665,7 +4731,7 @@ def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
                 return False
         pyautogui.hotkey("ctrl", "v", _pause=False)
     except Exception as exc:
-        log_exception("Paste failed", exc)
+        log(f"Paste failed ({type(exc).__name__}).")
         return False
 
     # A UI failure after Ctrl+V must never rearm the same paste.
@@ -4690,6 +4756,7 @@ def paste_after_target_click(*, click_point: Optional[tuple[int, int]] = None,
     global waiting_for_target_click, operation_error, paste_after_transcription
 
     target = None
+    ready_at = request.ready_at if request else 0.0
     with state_lock:
         if request is not None:
             if request is not paste_after_transcription:
@@ -4709,11 +4776,12 @@ def paste_after_target_click(*, click_point: Optional[tuple[int, int]] = None,
         paste_after_transcription = None
     unchanged = sequence is None or sequence == clipboard_sequence()
     if unchanged and click_point is not None and target is None:
-        target = focused_editable_target(click_point)
+        ready_at = time.monotonic() + config.PASTE_DELAY_SECONDS
+        target = focused_editable_target(click_point, require_focus=False)
     attempted = unchanged and (click_point is None or target is not None)
     delivered = attempted and paste_text_to_active_target(
         text, session_id=session_id, click_point=click_point, target=target, sequence=sequence, revision=revision,
-        retry_copy=retry_copy, ready_at=request.ready_at if request else 0.0,
+        retry_copy=retry_copy, ready_at=ready_at,
     )
     with state_lock:
         if not delivery_is_current(session_id, revision) or recording or transcribing:
@@ -5272,7 +5340,7 @@ def initialize_resources(initial_recording: bool = False) -> None:
         if shutting_down:
             return
         sd = None
-        if model is None and audio_stream is None and settings.model_is_available_locally(
+        if not model_ready() and audio_stream is None and settings.model_is_available_locally(
             SETTINGS["model"], custom_models=SETTINGS.get("custom_models")
         ):
             # Overlap PortAudio initialization only. Opening the device waits for model warmup.
@@ -5289,7 +5357,7 @@ def initialize_resources(initial_recording: bool = False) -> None:
                     finally:
                         # Keep a working model if only the audio driver needs retrying.
                         model = pending.result()
-        elif model is None:
+        elif not model_ready():
             model = load_model()
         if not shutting_down and not microphone_active():
             if audio_stream is not None:
@@ -5330,7 +5398,7 @@ def initialize_resources(initial_recording: bool = False) -> None:
         with state_lock:
             loading = False
         notify_state_changed()
-        if initial_recording and not shutting_down and model is not None and microphone_active() and root is not None:
+        if initial_recording and not shutting_down and model_ready() and microphone_active() and root is not None:
             root.after(0, lambda: start_recording(source='startup'))
 
 

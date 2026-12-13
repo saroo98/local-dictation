@@ -20,7 +20,7 @@ class PasteDeliveryTests(unittest.TestCase):
             history_write_error="", history_revision=0, operation_error="", root=None,
             pending_clipboard_sequence=None, pending_clipboard_retry=False,
         ))
-        self.enterContext(patch.object(app, "log"))
+        self.log = self.enterContext(patch.object(app, "log"))
         self.enterContext(patch.object(app, "log_exception"))
         self.enterContext(patch.object(app.threading, "Thread", side_effect=inline_worker))
         self.decode = self.enterContext(patch.object(app, "transcribe_audio", return_value="Example"))
@@ -89,7 +89,7 @@ class PasteDeliveryTests(unittest.TestCase):
     def test_auto_paste_has_only_the_short_pre_dispatch_guard(self):
         self.transcribe()
         self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
-        self.sleep.assert_called_once_with(app.AUTO_PASTE_DELAY_SECONDS)
+        self.sleep.assert_called_once_with(0.04)
 
     def test_auto_paste_keeps_original_field_identity(self):
         def switch_fields(_audio):
@@ -126,6 +126,19 @@ class PasteDeliveryTests(unittest.TestCase):
         self.transcribe()
         self.hotkey.assert_not_called()
         self.assertTrue(app.waiting_for_target_click)
+
+    def test_click_during_inference_counts_elapsed_time_toward_release_guard(self):
+        def select(_audio):
+            app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
+            clock.return_value += 0.015
+            return "Example"
+
+        self.decode.side_effect = select
+        with patch.object(app.time, "monotonic", return_value=10) as clock:
+            self.transcribe()
+        self.sleep.assert_called_once()
+        self.assertAlmostEqual(self.sleep.call_args.args[0], 0.025)
+        self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
 
     def test_late_auto_probe_cannot_override_a_click_or_block_inference(self):
         def click(_audio):
@@ -207,14 +220,68 @@ class PasteDeliveryTests(unittest.TestCase):
         self.assertFalse(app.waiting_for_target_click)
         self.assertEqual(app.latest_transcript, "Example")
 
-    def test_click_keeps_release_delay_and_reuses_verified_copy(self):
+    def test_click_counts_lookup_toward_release_guard_and_verifies_copy_once(self):
         self.focus.return_value = None
         self.transcribe()
+        self.read.assert_not_called()
         self.focus.return_value = (1, (2,))
-        app.paste_after_target_click(click_point=(10, 20))
-        self.sleep.assert_called_once_with(app.config.PASTE_DELAY_SECONDS)
+        with patch.object(app.time, "monotonic", side_effect=[10, 10.015]):
+            app.paste_after_target_click(click_point=(10, 20))
+        self.sleep.assert_called_once()
+        self.assertAlmostEqual(self.sleep.call_args.args[0], 0.025)
+        self.read.assert_called_once_with()
         self.copy.assert_called_once_with("Example")
         self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
+
+    def test_slow_target_lookup_adds_no_extra_click_delay(self):
+        app.pending_clipboard_sequence = 10
+        with patch.object(app.time, "monotonic", side_effect=[10, 10.120]):
+            app.paste_after_target_click(click_point=(10, 20))
+        self.sleep.assert_not_called()
+        self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
+
+    def test_click_waits_once_for_keyboard_focus_on_the_clicked_control(self):
+        app.pending_clipboard_sequence = 10
+        self.focus.side_effect = [(1, (2,)), None, (1, (2,))]
+        app.paste_after_target_click(click_point=(10, 20))
+        self.focus.assert_any_call((10, 20), require_focus=False)
+        self.assertEqual(self.focus.call_count, 3)
+        self.sleep.assert_called_with(0.04)
+        self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
+
+    def test_focus_retry_cannot_switch_to_another_control(self):
+        app.pending_clipboard_sequence = 10
+        self.focus.side_effect = [(1, (2,)), None, (1, (3,))]
+        app.paste_after_target_click(click_point=(10, 20))
+        self.assertEqual(self.focus.call_count, 3)
+        self.hotkey.assert_not_called()
+        self.assertTrue(app.waiting_for_target_click)
+
+    def test_busy_read_retries_verification_without_rewriting_the_clipboard(self):
+        self.copy.side_effect = lambda _: setattr(self.sequence, "return_value", 11)
+        self.read.side_effect = [OSError("sensitive detail"), "Example"]
+        self.transcribe()
+        self.assertNotIn("sensitive detail", str(self.log.call_args_list))
+        self.assertTrue(app.waiting_for_target_click)
+        self.assertEqual(app.pending_clipboard_sequence, 11)
+        self.hotkey.assert_not_called()
+        app.paste_after_target_click(click_point=(10, 20))
+        self.assertEqual(self.read.call_count, 2)
+        self.copy.assert_called_once_with("Example")
+        self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
+        self.assertFalse(app.waiting_for_target_click)
+
+    def test_copy_after_busy_read_cancels_verification_retry(self):
+        self.copy.side_effect = lambda _: setattr(self.sequence, "return_value", 11)
+        self.read.side_effect = OSError("busy")
+        self.transcribe()
+        self.assertTrue(app.waiting_for_target_click)
+        self.sequence.return_value = 12
+        app.paste_after_target_click(click_point=(10, 20))
+        self.copy.assert_called_once_with("Example")
+        self.read.assert_called_once_with()
+        self.hotkey.assert_not_called()
+        self.assertFalse(app.waiting_for_target_click)
 
     def test_retry_after_busy_clipboard_never_overwrites_a_copy_during_the_wait(self):
         self.copy.side_effect = [OSError("busy"), None]
@@ -237,7 +304,7 @@ class PasteDeliveryTests(unittest.TestCase):
         self.assertEqual(app.latest_transcript, "Example")
 
     def test_session_change_during_target_recheck_prevents_clipboard_overwrite(self):
-        def probe(_point):
+        def probe(_point, *, require_focus=True):
             if self.focus.call_count == 2:
                 app.current_recording_session_id = 8
             return (1, (2,))
@@ -382,6 +449,12 @@ class FocusIdentityTests(unittest.TestCase):
             self.assertIsNone(app.focused_editable_target((10, 20)))
             element.CurrentHasKeyboardFocus = False
             self.assertIsNone(app.focused_editable_target())
+            automation.ElementFromPoint.return_value = element
+            self.assertEqual(app.focused_editable_target((10, 20), require_focus=False), (1, (2, 3)))
+            self.assertIsNone(app.focused_editable_target((10, 20)))
+            element.CurrentIsEnabled = False
+            self.assertIsNone(app.focused_editable_target((10, 20), require_focus=False))
+            element.CurrentIsEnabled = True
             element.CurrentHasKeyboardFocus = True
             user32.GetForegroundWindow.side_effect = [1, 2]
             self.assertIsNone(app.focused_editable_target())
