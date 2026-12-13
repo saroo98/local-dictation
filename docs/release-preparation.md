@@ -109,9 +109,11 @@ remain in [verification.md](verification.md).
 - Push, tag and publish only after the owner's hold is lifted and any required
   history-replacement authorization is explicit.
 
-The final branded product version is 0.1.2. [PR #1](https://github.com/saroo98/local-dictation/pull/1)
+The first branded release was 0.1.2. [PR #1](https://github.com/saroo98/local-dictation/pull/1)
 was merged, and the [Windows release](https://github.com/saroo98/local-dictation/releases/tag/v0.1.2)
 was published on 2026-10-04 after verifying both uploaded files against local
 SHA-256 values and sizes. The installer is unsigned. Detailed
 [artifact and installation evidence](audit-evidence/logo-release-verification.json)
 retains the outstanding interaction and clean-machine acceptance limits.
+
+For new releases, follow the [publishing checklist](publishing.md) and record the [verification results](verification.md).
