@@ -133,6 +133,11 @@ class WorkerTests(unittest.TestCase):
         self.launch.return_value = other
         with patch.multiple(app, model=current, recording=True):
             self.assertTrue(app.control_health_data()["recording_ready"])
+        with patch.multiple(app, model=current, transcribing=True, recording=False, loading=False,
+                            operation_error="", history_write_error=""):
+            state = app.control_health_data()
+            self.assertEqual(state["status"], "transcribing")
+            self.assertEqual(state["error"], "")
         self.assertEqual(current.transcribe(np.array([0.5]), "en"), "Hi!")
         self.assertEqual(other.stdin.getvalue(), struct.pack("<I8sf", 1, b"en", 0.5))
         self.assertTrue(self.worker.stdout.closed)

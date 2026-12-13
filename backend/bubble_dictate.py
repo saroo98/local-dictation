@@ -1112,7 +1112,7 @@ def control_state_data(*, include_transcript: bool = True, after_revision: int |
         ready = is_recording or (not is_loading and model_ready() and microphone_active())
         error = " ".join(filter(None, (operation_error, history_write_error)))
         error = error or persistence.read_errors.get(config.SETTINGS_FILE, "") or persistence.read_errors.get(config.TRANSCRIPT_HISTORY_FILE, "")
-        if not ready and not is_loading and model is not None and not error:
+        if not ready and not is_loading and not is_transcribing and model is not None and not error:
             error = ("Microphone unavailable. Check the input device and retry recording resources."
                      if model_ready() else "Turbo Q5 stopped. Retry recording resources or select another model.")
 
