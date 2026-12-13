@@ -1622,6 +1622,33 @@ fn current_window_visible(window: tauri::WebviewWindow) -> Result<bool, String> 
 }
 
 #[tauri::command]
+fn open_latest_release(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW_LABEL {
+        return Err("Open updates from the main window.".into());
+    }
+    // No URL or command-line arguments come from the webview or release metadata.
+    #[cfg(windows)]
+    {
+        use std::ptr::{null, null_mut};
+        use windows_sys::{core::w, Win32::UI::Shell::ShellExecuteW};
+        let result = unsafe {
+            ShellExecuteW(
+                null_mut(),
+                w!("open"),
+                w!("https://github.com/saroo98/local-dictation/releases/latest"),
+                null(),
+                null(),
+                1,
+            )
+        };
+        if result as isize > 32 {
+            return Ok(());
+        }
+    }
+    Err("Could not open the release in your default browser.".into())
+}
+
+#[tauri::command]
 async fn copy_transcript(window: tauri::WebviewWindow, text: String) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -1802,6 +1829,7 @@ pub fn run() {
             quick_popover_hide,
             current_window_visible,
             copy_transcript,
+            open_latest_release,
             pick_export_folder,
             main_window_show,
             app_hide_to_tray,
