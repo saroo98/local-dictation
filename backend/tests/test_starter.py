@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 import bubble_dictate as app
-from starter import StarterEnglish, even_out_levels, speech_crops, speech_windows
+from starter import StarterEnglish, _TokenLimit, even_out_levels, speech_crops, speech_windows
 
 
 class StarterTests(unittest.TestCase):
@@ -109,7 +109,7 @@ class StarterTests(unittest.TestCase):
     def test_unchanged_audio_is_never_decoded_twice(self):
         audio = np.full(16000, 0.05, dtype=np.float32)
         model = StarterEnglish.__new__(StarterEnglish)
-        for text, spans, calls in [("OK", [], 1), ("", [], 1), ("", [{"start": 0, "end": 16000}], 1),
+        for text, spans, calls in [("OK", [], 1), ("", [], 1), ("", [{"start": 0, "end": 16000}], 2),
                                    ("", [{"start": 1000, "end": 15000}], 1),
                                    ("", [{"start": 2000, "end": 14000}], 2)]:
             model.decode = Mock(return_value=text)
@@ -117,6 +117,15 @@ class StarterTests(unittest.TestCase):
                 self.assertEqual(model.transcribe(audio, app.prepare_speech), text)
                 self.assertEqual(model.decode.call_count, calls)
                 self.assertEqual(detect.call_count, 0 if text else 1)
+
+    def test_speech_up_to_stop_gets_a_silent_boundary_on_the_last_crop(self):
+        audio = np.full(16000, 0.05, dtype=np.float32)
+        model = StarterEnglish.__new__(StarterEnglish)
+        model.decode = Mock(side_effect=['', '', '', '', 'Have fun.'])
+        spans = [{"start": 9728, "end": 16000}]
+        with patch("faster_whisper.vad.get_speech_timestamps", return_value=spans):
+            self.assertEqual(model.transcribe(audio, app.prepare_speech), 'Have fun.')
+        np.testing.assert_array_equal(model.decode.call_args.args[0], np.pad(audio[8448:], (0, 1280)))
 
     def test_leveling_is_local_to_mixed_volume_and_preserves_the_input(self):
         steady = np.full(16000 * 10, 0.1, dtype="float32")
@@ -127,6 +136,21 @@ class StarterTests(unittest.TestCase):
         self.assertGreater(result[-1], mixed[-1])
         self.assertLess(result[0], mixed[0])
         self.assertLessEqual(np.max(np.abs(result)), 1)
+
+    def test_tight_speech_can_recover_from_token_limit_without_changing_successes(self):
+        audio = np.full(8368, 0.05, dtype=np.float32)
+        model = StarterEnglish.__new__(StarterEnglish)
+        model.decode = Mock(side_effect=[_TokenLimit(), 'I will be there.'])
+        with patch("faster_whisper.vad.get_speech_timestamps", return_value=[{"start": 512, "end": 8368}]):
+            self.assertEqual(model.transcribe(audio, app.prepare_speech), 'I will be there.')
+        np.testing.assert_array_equal(model.decode.call_args.args[0], np.pad(audio, (0, 1280)))
+        for size, spans, error in [(8368, [], _TokenLimit()), (16001, [{}], _TokenLimit()),
+                                   (8368, [{}], RuntimeError('driver error'))]:
+            model.decode = Mock(side_effect=error)
+            with patch("faster_whisper.vad.get_speech_timestamps", return_value=spans):
+                with self.assertRaises(type(error)):
+                    model.transcribe(np.ones(size, dtype=np.float32), app.prepare_speech)
+            model.decode.assert_called_once()
 
     def test_cache_is_private_to_one_utterance_and_preserves_encoder_keys(self):
         model = StarterEnglish.__new__(StarterEnglish)

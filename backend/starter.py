@@ -8,6 +8,11 @@ import numpy as np
 
 
 SAMPLE_RATE = 16_000
+END_PADDING = SAMPLE_RATE * 80 // 1000
+
+
+class _TokenLimit(RuntimeError):
+    pass
 
 
 def speech_windows(samples: np.ndarray):
@@ -124,6 +129,9 @@ class StarterEnglish:
         providers = ["CPUExecutionProvider"]
         # The merged decoder runs for each token. Cache its small allocations
         # without building a reuse plan across the two dynamic cache branches.
+        # Fold the decoder's constant embedding weights once instead of
+        # dequantizing the same projection again for every token.
+        options.add_session_config_entry("session.disable_quant_qdq", "1")
         options.enable_mem_reuse = False
         options.enable_cpu_mem_arena = True
         # ORT 1.26 cannot optimize the shared scale inside this merged decoder's If branches.
@@ -158,7 +166,7 @@ class StarterEnglish:
             for key, value in zip(self.cache_keys, cache, strict=True):
                 if len(tokens) == 1 or ".decoder." in key:
                     inputs[key] = value
-        raise RuntimeError("Starter English could not finish this section. Try a shorter phrase or another model.")
+        raise _TokenLimit("Starter English could not finish this section. Try a shorter phrase or another model.")
 
     def transcribe(self, audio: np.ndarray, prepare_speech, *, log=lambda _: None, diagnostics=None) -> str:
         long_recording = audio.size > 24 * SAMPLE_RATE
@@ -170,7 +178,20 @@ class StarterEnglish:
                 continue
             if long_recording:
                 samples = even_out_levels(samples)
-            text = self.decode(samples)
+            try:
+                text = self.decode(samples)
+            except _TokenLimit:
+                # Very tight speech can repeat tokens without an end marker.
+                # Give detected speech one silent boundary, without recording longer.
+                if samples.size > SAMPLE_RATE:
+                    raise
+                from faster_whisper.vad import get_speech_timestamps
+
+                if not get_speech_timestamps(samples, min_speech_duration_ms=100, min_silence_duration_ms=150):
+                    raise
+                text = self.decode(np.pad(samples, (0, END_PADDING)))
+                if not text:
+                    raise
             if not text:
                 # Moonshine can emit EOS when even 400 ms of context
                 # outweighs a short utterance. Detect once, then trim in stages.
@@ -186,11 +207,16 @@ class StarterEnglish:
                 if spans and diagnostics is not None:
                     diagnostics["speech_detected"] = True
                 kept, pad_ms = samples.size if spans else 0, None
+                cropped = samples
                 for pad_ms, cropped in speech_crops(samples, spans):
                     kept = cropped.size
                     text = self.decode(cropped)
                     if text:
                         break
+                # Stop can coincide with the final phoneme. Only retry after
+                # exhausting the existing crops, and never replace usable text.
+                if not text and samples.size <= SAMPLE_RATE and spans and spans[-1]["end"] == samples.size:
+                    text = self.decode(np.pad(cropped, (0, END_PADDING)))
                 log(f"Starter English: empty decode, speech spans={len(spans)}, "
                     f"kept frames={kept}/{samples.size}, padding_ms={pad_ms}, recovered={bool(text)}.")
             if text:
