@@ -352,7 +352,7 @@ fn bridge_request_with_limits(
         ));
     }
     let deadline = Instant::now() + timeout;
-    let mut stream =
+    let stream =
         TcpStream::connect_timeout(&address, connect_timeout.min(timeout)).map_err(|error| {
             BridgeError {
                 // Windows can time out before reporting refusal on a closed
@@ -364,6 +364,14 @@ fn bridge_request_with_limits(
                 message: format!("Could not connect to local bridge: {error}"),
             }
         })?;
+    bridge_exchange(stream, request, deadline)
+}
+
+fn bridge_exchange(
+    mut stream: TcpStream,
+    request: &str,
+    deadline: Instant,
+) -> Result<String, BridgeError> {
     let mut outgoing = request.as_bytes().to_vec();
     outgoing.push(b'\n');
     let mut written = 0;
@@ -540,9 +548,61 @@ fn backend_sidecar_args() -> [&'static str; 1] {
     ["--api"]
 }
 
-// Only the managed desktop session may request removal. Never expose this to
-// the webview or the public health response.
+// Only the managed desktop session may request removal or microphone metering.
+// Never expose the token to a webview or the public health response.
 struct ModelToken(String);
+
+type MicrophoneLevels = std::collections::BTreeMap<String, Option<f64>>;
+
+fn parse_microphone_levels(response: &str) -> Result<MicrophoneLevels, String> {
+    let reply: BridgeResponse<MicrophoneLevels> = serde_json::from_str(response)
+        .map_err(|_| "Invalid microphone level response.".to_string())?;
+    reply
+        .data
+        .filter(|_| reply.ok)
+        .ok_or_else(|| "Microphone levels are unavailable.".to_string())
+}
+
+#[tauri::command]
+async fn microphone_levels(
+    window: tauri::WebviewWindow,
+    all: bool,
+) -> Result<MicrophoneLevels, String> {
+    if window.label() != MAIN_WINDOW_LABEL {
+        return Err("Check microphone levels from the main window.".into());
+    }
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<Mutex<BackendManager>>();
+        let snapshot = manager_snapshot(&manager)?;
+        if !snapshot.owned() || snapshot.quitting || snapshot.operation.is_some() {
+            return Err("Microphone levels require the app's own backend.".to_string());
+        }
+        // Connect before checking the launch so a listener replacing it after
+        // the check cannot receive the token on a new connection.
+        let deadline = Instant::now() + CONTROL_TIMEOUT;
+        let stream = TcpStream::connect_timeout(&control_address(), CONNECT_TIMEOUT)
+            .map_err(|_| "Microphone levels are unavailable.".to_string())?;
+        let status = current_backend_status(&manager)?;
+        if !status.owned
+            || status.status != "ready"
+            || !status
+                .health
+                .as_ref()
+                .is_some_and(|health| snapshot.matches_health(health))
+        {
+            return Err("Microphone levels require the app's own backend.".to_string());
+        }
+        let token = app.state::<ModelToken>();
+        let request =
+            serde_json::json!({"cmd": "microphone-levels", "args": {"all": all, "token": token.0}});
+        let response = bridge_exchange(stream, &request.to_string(), deadline)
+            .map_err(|error| error.message)?;
+        parse_microphone_levels(&response)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
 
 #[tauri::command]
 async fn delete_model(window: tauri::WebviewWindow, choice: String) -> Result<(), String> {
@@ -1988,6 +2048,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             bridge_call,
             delete_model,
+            microphone_levels,
             backend_health,
             backend_status,
             backend_start,
@@ -2348,6 +2409,23 @@ mod tests {
         let response = bridge_request_at(address, "{}", CONTROL_TIMEOUT).unwrap();
         assert_eq!(response, r#"{"ok":true}"#);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn microphone_levels_return_only_a_successful_numeric_or_null_map() {
+        let levels =
+            parse_microphone_levels(r#"{"ok":true,"data":{"usb":0.25,"offline":null}}"#).unwrap();
+        assert_eq!(levels["usb"], Some(0.25));
+        assert_eq!(levels["offline"], None);
+        for reply in [
+            r#"{"ok":true,"data":{"usb":"secret"}}"#,
+            r#"{"ok":false,"data":{},"error":"secret"}"#,
+            r#"{"ok":true}"#,
+        ] {
+            assert!(!parse_microphone_levels(reply)
+                .unwrap_err()
+                .contains("secret"));
+        }
     }
 
     #[test]

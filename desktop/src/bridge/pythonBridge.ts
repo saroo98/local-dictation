@@ -252,6 +252,9 @@ export function createPythonBridge(): Bridge {
     listMicrophones(refresh = false) {
       return callPython<Microphone[]>('list-microphones', { refresh })
     },
+    getMicrophoneLevels(all) {
+      return invoke<Record<string, number | null>>('microphone_levels', { all })
+    },
     deleteModel(choice) {
       return invoke<void>('delete_model', { choice })
     },

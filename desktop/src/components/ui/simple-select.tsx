@@ -22,6 +22,7 @@ export function SimpleSelect({
   value,
   options,
   onValueChange,
+  onOpenChange,
   className,
   disabled,
 }: {
@@ -30,19 +31,24 @@ export function SimpleSelect({
   value: string
   options: SimpleSelectOption[]
   onValueChange: (value: string) => void
+  onOpenChange?: (open: boolean) => void
   className?: string
   disabled?: boolean
 }) {
   const selectedOption = options.find((option) => option.value === value)
 
   return (
-    <Select value={value} onValueChange={onValueChange} disabled={disabled}>
+    <Select value={value} onValueChange={onValueChange} onOpenChange={onOpenChange} disabled={disabled}>
       <SelectTrigger id={id} aria-label={ariaLabel} title={selectedOption?.label} className={cn(className)}>
         {selectedOption?.selectedContent ?? <SelectValue />}
       </SelectTrigger>
       <SelectContent>
         {options.map((option) => (
-          <SelectItem key={option.value} value={option.value} textValue={option.label} disabled={option.disabled}>
+          <SelectItem
+            key={option.value} value={option.value} textValue={option.label} disabled={option.disabled}
+            // Use the stable label when an item's visual content includes a live meter.
+            aria-labelledby={undefined} aria-label={option.label}
+          >
             {option.content ?? option.label}
           </SelectItem>
         ))}

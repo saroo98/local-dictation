@@ -50,6 +50,18 @@ describe('python bridge', () => {
     expect(lastBridgeRequest()).toEqual({ cmd: 'get-settings', args: {} })
   })
 
+  it('requests meter scopes through the managed command without passing credentials to the webview', async () => {
+    const bridge = createPythonBridge()
+    const levels = { default: 0.25, selected: 0.5, usb: null }
+    invokeMock.mockResolvedValueOnce(levels).mockResolvedValueOnce({ selected: 0.5 })
+    await expect(bridge.getMicrophoneLevels?.(true)).resolves.toEqual(levels)
+    await expect(bridge.getMicrophoneLevels?.(false)).resolves.toEqual({ selected: 0.5 })
+    expect(invokeMock.mock.calls).toEqual([
+      ['microphone_levels', { all: true }],
+      ['microphone_levels', { all: false }],
+    ])
+  })
+
   it('maps model and state read responses into the shared bridge types', async () => {
     const bridge = createPythonBridge()
 

@@ -101,6 +101,7 @@ import icons
 import settings
 import persistence
 import model_removal
+from mic_levels import MicLevels
 import whisper_vulkan
 from starter import StarterEnglish
 from turbo import Turbo
@@ -1177,10 +1178,14 @@ def _microphones(sd) -> dict:
 @contextmanager
 def _microphone_driver(sd=None, *, refresh=False):
     # WASAPI requires COM on each request thread, including subsequent switches.
+    global meter_devices
     with microphone_lock:
         ole32 = ctypes.windll.ole32
         initialized = ole32.CoInitializeEx(None, 0) >= 0
         try:
+            if refresh:
+                meters.close()
+                meter_devices = None
             if sd is None:
                 loaded = "sounddevice" in sys.modules
                 import sounddevice as sd
@@ -1195,8 +1200,47 @@ def _microphone_driver(sd=None, *, refresh=False):
                 ole32.CoUninitialize()
 
 
+def _expire_meters() -> None:
+    with _microphone_driver():
+        meters.expire()
+
+
+meters = MicLevels(_expire_meters)
+meter_devices = None
+
+
+def _close_meters() -> None:
+    if meters.monitoring:
+        with _microphone_driver():
+            meters.close()
+
+
+def _meter_scale(peak: float) -> float:
+    # Map -72 to 0 dBFS to the full bar so quiet speech remains visible.
+    return min(1.0, max(0.0, 1 + 20 * math.log10(peak) / 72)) if peak > 0 else 0.0
+
+
+def control_microphone_levels(args: dict) -> dict[str, float]:
+    global meter_devices
+    if not removal_token or args.get("token") != removal_token:
+        raise ValueError("Only the managing desktop can monitor microphones.")
+    if type(args.get("all")) is not bool:
+        raise ValueError("all must be a boolean.")
+    if args["all"] and not (loading or shutting_down or recording or transcribing):
+        with _microphone_driver() as sd:
+            if not (loading or shutting_down or recording or transcribing):
+                if meter_devices is None:
+                    meter_devices = _microphones(sd)
+                selected = SETTINGS["microphone"] if microphone_active() else None
+                levels = meters.poll(sd, meter_devices, selected)
+                return {key: _meter_scale(peak) for key, peak in levels.items()}
+    _close_meters()
+    peak = meters.current() if audio_stream is not None and not shutting_down else None
+    return {"selected": _meter_scale(peak)} if peak is not None else {}
+
+
 def control_list_microphones(*, refresh: bool = False) -> list[dict[str, str]]:
-    global audio_stream, loading, operation_error
+    global audio_stream, loading, operation_error, meter_devices
     previous = None
     if refresh:
         with state_lock:
@@ -1214,7 +1258,8 @@ def control_list_microphones(*, refresh: bool = False) -> list[dict[str, str]]:
                 # Still return the new list so a removed microphone can be replaced.
                 operation_error = f"Recording unavailable: {exc}"
         with _microphone_driver(refresh=refresh and previous is None) as sd:
-            return [{"id": key, "name": name} for key, (name, _) in _microphones(sd).items()]
+            meter_devices = _microphones(sd)
+            return [{"id": key, "name": name} for key, (name, _) in meter_devices.items()]
     finally:
         if refresh:
             with state_lock:
@@ -1227,6 +1272,8 @@ def _close_microphone(stream) -> None:
         stream.close()
     except Exception as exc:
         log_exception("Microphone cleanup failed", exc)
+    finally:
+        meters.reset()
 
 
 def _open_microphone(choice: str, sd=None, *, activate: bool = True):
@@ -1718,6 +1765,9 @@ class BubbleControlActions:
 
     def list_microphones(self, refresh=False):
         return control_list_microphones(refresh=refresh)
+
+    def microphone_levels(self, args: dict):
+        return control_microphone_levels(args)
 
     def delete_model(self, args: dict):
         return control_delete_model(args)
@@ -2302,6 +2352,7 @@ def audio_callback(indata, frames, time_info, status) -> None:
     global recording_callback_chunks, recording_callback_frames
     global recording_first_audio_monotonic, recording_last_audio_monotonic
 
+    meters.feed(indata)
     if not recording:
         return
 
@@ -5301,6 +5352,7 @@ def shutdown_now() -> None:
     stop_tray_icon()
 
     try:
+        _close_meters()
         if audio_stream is not None:
             audio_stream.stop()
     except Exception:
@@ -5738,6 +5790,7 @@ def main(initial_action: str = "run-app") -> None:
 
         stop_tray_icon()
 
+        _close_meters()
         if audio_stream is not None:
             audio_stream.stop()
             audio_stream.close()

@@ -30,6 +30,9 @@ class ControlActions(Protocol):
     def list_microphones(self, refresh: bool) -> object:
         ...
 
+    def microphone_levels(self, args: dict) -> object:
+        ...
+
     def delete_model(self, args: dict) -> object:
         ...
 
@@ -125,6 +128,8 @@ class ControlCommandRouter:
             if type(refresh) is not bool:
                 return self._json_error("refresh must be a boolean.")
             return self._run(command, lambda: self.actions.list_microphones(refresh))
+        if command == "microphone-levels":
+            return self._run(command, lambda: self.actions.microphone_levels(args))
         if command == "delete-model":
             return self._run(command, lambda: self.actions.delete_model(args))
         if command == "get-state":

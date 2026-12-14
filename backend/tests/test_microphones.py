@@ -1,8 +1,11 @@
+import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+
+import numpy as np
 
 import bubble_dictate as app
 import settings
@@ -22,16 +25,69 @@ class MicrophoneTests(unittest.TestCase):
         self.model = object()
         self.enterContext(patch.multiple(
             app, SETTINGS=dict(settings.DEFAULT_SETTINGS), audio_stream=self.old, model=self.model,
+            meters=app.MicLevels(app._expire_meters), meter_devices=None, removal_token="local-test",
             active_device="cpu", root=Mock(), backend_owner="api", shutting_down=False,
             recording=False, transcribing=False, loading=False, operation_error="",
             log_exception=Mock(), set_bubble=Mock(), load_model=Mock(), build_model=Mock(),
         ))
+        self.addCleanup(app.meters.close)
         self.write = settings.save_settings
         self.save = self.enterContext(patch.object(settings, "save_settings"))
         self.selected = app.control_list_microphones()[0]["id"]
 
     def choose(self, value, **changes):
         return app.control_set_settings({"settings": {"microphone": value, **changes}})
+
+    def levels(self, all_inputs, token="local-test"):
+        request = {"cmd": "microphone-levels", "args": {"all": all_inputs, "token": token}}
+        return json.loads(app.handle_control_command(json.dumps(request)))
+
+    def test_meter_bridge_requires_desktop_session_and_explicit_scope(self):
+        for args in ((True, ""), (False, "invalid"), ("false",), (None,), (1,)):
+            self.assertFalse(self.levels(*args)["ok"])
+        with patch.object(app, "removal_token", ""):
+            self.assertFalse(self.levels(True, "")["ok"])
+        self.sd.InputStream.assert_not_called()
+
+    def test_closed_picker_reuses_real_callback_without_recording_or_opening_inputs(self):
+        with patch.object(app, "audio_chunks", []):
+            self.assertEqual(self.levels(False)["data"], {})
+            app.audio_callback(np.array([[-0.001], [0]], dtype=np.float32), 2, None, None)
+            level = self.levels(False)["data"]["selected"]
+            self.assertAlmostEqual(level, 1 - 60 / 72)
+            self.assertEqual(app.audio_chunks, [])
+            self.assertEqual([app._meter_scale(x) for x in (0, 1e-6, 1, 2)], [0, 0, 1, 1])
+        self.sd.InputStream.assert_not_called()
+
+    def test_meter_picker_caches_devices_and_releases_them_on_busy_or_close(self):
+        self.levels(False)
+        app.audio_callback(np.ones((2, 1), dtype=np.float32), 2, None, None)
+        self.levels(True)
+        probe = self.sd.InputStream.call_args.kwargs
+        self.assertEqual(probe["device"], 3)
+        probe["callback"](np.array([0.01], dtype=np.float32))
+        data = self.levels(True)["data"]
+        self.assertEqual(data["default"], 1)
+        self.assertEqual(data["selected"], 1)
+        self.assertAlmostEqual(data[self.selected], 1 - 40 / 72)
+        self.sd.query_devices.assert_called_once()
+        self.sd.InputStream.assert_called_once()
+        self.levels(False)
+        self.sd.InputStream.return_value.close.assert_called_once()
+        self.levels(True)
+        with patch.object(app, "recording", True):
+            self.assertEqual(set(self.levels(True)["data"]), {"selected"})
+        self.assertFalse(app.meters.monitoring)
+        self.assertEqual(self.sd.InputStream.return_value.close.call_count, 2)
+        self.old.close.assert_not_called()
+
+    def test_rescan_closes_monitors_before_portaudio_reset_and_forgets_stale_peaks(self):
+        self.levels(True)
+        app.audio_callback(np.ones((2, 1), dtype=np.float32), 2, None, None)
+        self.sd._terminate.side_effect = lambda: self.assertFalse(app.meters.monitoring)
+        app.control_list_microphones(refresh=True)
+        self.sd._terminate.assert_called_once()
+        self.assertEqual(self.levels(False)["data"], {})
 
     def test_lists_usable_inputs_once_and_distinguishes_identical_names(self):
         name = "Microphone (Studio USB Audio Interface)"

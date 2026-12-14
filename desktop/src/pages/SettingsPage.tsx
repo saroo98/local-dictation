@@ -191,7 +191,7 @@ export function SettingsPage() {
         <SettingsSection title="Transcription">
           {bridge.listMicrophones && (
             <SettingsField id="microphone" label="Microphone">
-              <MicrophoneSelect value={settings.microphone ?? ''} onChange={(id) => edit('microphone', id)} disabled={formDisabled} />
+              <MicrophoneSelect value={settings.microphone ?? ''} activeValue={loaded?.microphone ?? ''} onChange={(id) => edit('microphone', id)} disabled={formDisabled} />
             </SettingsField>
           )}
           <SettingsField

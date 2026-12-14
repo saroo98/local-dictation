@@ -104,6 +104,9 @@ export function createMockBridge(): Bridge {
       })).sort((a, b) => order === 'Speed' ? a.speed_rank - b.speed_rank : a.accuracy_rank - b.accuracy_rank)
     },
     async listMicrophones() { return [{ id: 'preview', name: 'Preview microphone' }] },
+    async getMicrophoneLevels(all): Promise<Record<string, number | null>> {
+      return all ? { selected: 0.55, default: 0.55, preview: 0.3 } : { selected: 0.55 }
+    },
     async deleteModel(choice) {
       requireIdle()
       const model = allModels().find((item) => item.tier === choice)
