@@ -57,7 +57,9 @@ Get-FileHash -Algorithm SHA256 .\Local-Dictation-x64-CPU.exe
 | Hide to tray | Hide all windows while keeping dictation available |
 | Tray → Quit | Exit the app and its managed backend |
 
-The microphone picker in **Recording** applies immediately. In **Settings**, choose **Save changes** in the bottom bar. Refresh the input list after connecting a new microphone.
+Open **Recording → Microphone** and speak. The bars beside each input show which microphones pick up your voice. Choose an input to use it immediately. Its meter stays visible while you record. Other inputs are checked only while the list is open. Refresh the list after connecting a new microphone.
+
+In **Settings**, choose **Save changes** in the bottom bar to apply your selection.
 
 Closing the main window keeps the app running. Open Local Dictation again to restore the window, then select **Show bubble** if needed.
 
@@ -85,7 +87,7 @@ Choose **Download for AMD** on the model card, then select the model and **AMD G
 
 Switch away from the active model first. Open **Models**, choose **Delete**, review the files listed in the red confirmation and choose **Delete model**. This includes the model's cached revisions, partial downloads and AMD weights. Other applications sharing the cache may need to download the files again. **Remove from list** preserves external folders and shared aliases. You can download Starter English again from Models.
 
-See [Windows 0.5.0 verification](docs/windows-050.md) for the test matrix, package checks and GPU coverage. Physical AMD hardware is still unverified.
+See the [Starter English and microphone tests](docs/windows-051.md) and the [Windows 0.5.0 verification](docs/windows-050.md) for package checks and GPU coverage. Physical AMD hardware is still unverified.
 
 ### Measured performance
 

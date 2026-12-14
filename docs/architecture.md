@@ -81,6 +81,14 @@ text. Manual copying from native views uses the Windows Unicode clipboard.
 
 Audio driver startup overlaps model loading. The faster-whisper probe runs the feature
 extractor, encoder and a single decoder step.
+
+The visible microphone selector requests peak levels from the managed sidecar.
+The selected level uses the existing capture callback. Opening the list permits
+temporary input streams, serialized with driver changes and released on close
+or after 1.5 seconds without a request. The callback keeps only a peak and a
+timestamp. The desktop receives levels on a −72 to 0 dBFS scale, with missing
+readings distinguished from measured silence. No meter audio enters history.
+
 Normal speech keeps the trained input window and decoding options. Auto mode
 can retry CUDA startup with lower-memory weights or fall back to CPU. If a
 full decode exhausts GPU memory in Auto, the same audio is retried on CPU and
@@ -92,8 +100,11 @@ When the selected model is Starter English, the sidecar opens two quantized
 ONNX graphs from `starter-english/` beside the executable. The CPU worker
 limit is four. The decoder cache belongs to one window of one utterance.
 Clips longer than 24 seconds split at low-energy intervals. Each window
-goes through the speech check before recognition. All engines can use
-the bundled Silero detector to recover faint speech. A fresh English
+goes through the speech check before recognition. If Moonshine returns empty
+after a long pause, the sidecar retries once on the concatenated, padded speech
+intervals detected by Silero. The retry preserves gain for a single phrase and
+can balance quieter follow-up phrases. Successful first passes skip the retry.
+All engines can use the bundled Silero detector to recover faint speech. A fresh English
 profile with no cached Balanced model can use the starter offline. The
 model picker keeps previously registered custom names and paths.
 
