@@ -35,6 +35,14 @@ for existing scheduling and a blocking queue for shortcut dispatch. Each
 shortcut carries the session and recording state it observed. A stale stop
 cannot become a new start. Python-only launch retains its legacy interface.
 
+The Windows bubble is a non-activating 44 × 44 logical pixel window with
+a circular hit region. The webview retains pointer capture during a drag.
+Rust uses the physical cursor and scaled grip to position the circle within
+the full monitor bounds. Only the initial default and Quick History use the
+work area, which excludes the taskbar. Python persists the physical position,
+including (0, 0). The main webview saves the always-on-top preference locally
+and applies it through Tauri at startup and on change. The default is on.
+
 ## Lifecycle and state
 
 Tauri prefers the bundled sidecar. Debug can use root `.venv` and Python source;

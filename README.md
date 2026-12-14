@@ -50,7 +50,7 @@ Get-FileHash -Algorithm SHA256 .\Local-Dictation-x64-CPU.exe
 | 🎙️ Control | Action |
 | --- | --- |
 | Click the bubble | Start or stop recording |
-| Drag the bubble | Move it to another position or monitor |
+| Drag the bubble | Move it to any screen edge, over the taskbar or onto another monitor |
 | Right-click the bubble | Toggle Quick History. Click outside to dismiss it |
 | Settings → Start/Stop Key | Change the global shortcut |
 | History / Exports | Review the last five transcripts or export plain text and Markdown |
@@ -62,6 +62,8 @@ Open **Recording → Microphone** and speak. The bars beside each input show whi
 In **Settings**, choose **Save changes** in the bottom bar to apply your selection.
 
 Closing the main window keeps the app running. Open Local Dictation again to restore the window, then select **Show bubble** if needed.
+
+**Settings → Interface & Output → Floating bubble → Always on top** is on by default. The change takes effect immediately and is remembered on this PC. Turn it off to let ordinary windows cover the bubble. If the taskbar covers it, turn the option back on and select **Show bubble**. Quick History opens inside the usable desktop.
 
 ## Models
 

@@ -7,11 +7,31 @@ export function isTauriWindowRuntime() {
   return isTauri()
 }
 
+const topmostKey = 'local-dictation-bubble-always-on-top'
+
+export function bubbleAlwaysOnTop() {
+  try { return localStorage.getItem(topmostKey) !== 'false' }
+  catch { return true }
+}
+
+export async function setBubbleAlwaysOnTop(enabled: boolean) {
+  const previous = bubbleAlwaysOnTop()
+  localStorage.setItem(topmostKey, String(enabled))
+  if (!isTauriWindowRuntime()) return
+  try {
+    await invoke('bubble_set_always_on_top', { enabled })
+  } catch (error) {
+    localStorage.setItem(topmostKey, String(previous))
+    throw error
+  }
+}
+
 export async function showBubbleWindow(position?: [number, number] | null) {
   if (!isTauriWindowRuntime()) return
   await invoke('bubble_show', {
     x: position?.[0] ?? null,
     y: position?.[1] ?? null,
+    alwaysOnTop: bubbleAlwaysOnTop(),
   })
 }
 
@@ -50,9 +70,9 @@ export async function restoreBubbleWindow() {
   await invoke('bubble_restore')
 }
 
-export async function startBubbleDrag(grip: { x: number; y: number }) {
+export async function moveBubbleWindow(grip: { x: number; y: number }, raise: boolean) {
   if (!isTauriWindowRuntime()) return
-  await invoke('bubble_drag', grip)
+  await invoke('bubble_drag', { ...grip, raise })
 }
 
 export async function watchCurrentWindowMoved(onMoved: (position: TauriWindowPosition) => void) {

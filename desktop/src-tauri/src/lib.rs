@@ -716,23 +716,20 @@ fn clamp_window_position(
 }
 
 fn saved_bubble_position_is_usable(point: WindowPoint) -> bool {
-    if point.x == 0 && point.y == 0 {
-        return false;
-    }
+    // (0, 0) is the primary display’s top-left corner. Only reject the hidden Tk root.
     !(point.x <= -30_000 && point.y <= -30_000)
 }
 
 fn resolve_bubble_position(
     saved: Option<WindowPoint>,
-    work_area: WorkArea,
+    area: WorkArea,
     window_size: WindowSize,
-    margin: i32,
 ) -> WindowPoint {
     match saved {
         Some(point) if saved_bubble_position_is_usable(point) => {
-            clamp_window_position(point, work_area, window_size, margin)
+            clamp_window_position(point, area, window_size, 0)
         }
-        _ => default_bubble_position(work_area, window_size, margin),
+        _ => default_bubble_position(area, window_size, WINDOW_SAFE_MARGIN),
     }
 }
 
@@ -833,17 +830,36 @@ fn select_work_area(point: WindowPoint, areas: &[WorkArea], fallback: WorkArea) 
         .unwrap_or(fallback)
 }
 
-fn work_area_for_point(window: &tauri::WebviewWindow, point: WindowPoint) -> WorkArea {
+fn screen_from_monitor(monitor: &tauri::Monitor) -> WorkArea {
+    let position = monitor.position();
+    let size = monitor.size();
+    WorkArea::new(
+        position.x,
+        position.y,
+        size.width as i32,
+        size.height as i32,
+    )
+}
+
+fn bounds_for_point(
+    window: &tauri::WebviewWindow,
+    point: WindowPoint,
+    bounds: fn(&tauri::Monitor) -> WorkArea,
+) -> WorkArea {
     if let Ok(Some(monitor)) = window.monitor_from_point(point.x.into(), point.y.into()) {
-        return work_area_from_monitor(&monitor);
+        return bounds(&monitor);
     }
     let areas = window
         .available_monitors()
         .unwrap_or_default()
         .iter()
-        .map(work_area_from_monitor)
+        .map(bounds)
         .collect::<Vec<_>>();
     select_work_area(point, &areas, work_area_for_window(window))
+}
+
+fn bubble_bounds(window: &tauri::WebviewWindow, point: WindowPoint, size: WindowSize) -> WorkArea {
+    bounds_for_point(window, point.window_center(size), screen_from_monitor)
 }
 
 fn physical_window_size(window: &tauri::WebviewWindow) -> Result<WindowSize, String> {
@@ -1696,7 +1712,15 @@ fn webview_window(app: &tauri::AppHandle, label: &str) -> Result<tauri::WebviewW
 }
 
 #[tauri::command]
-fn bubble_show(app: tauri::AppHandle, x: Option<i32>, y: Option<i32>) -> Result<(), String> {
+fn bubble_show(
+    window: tauri::WebviewWindow,
+    x: Option<i32>,
+    y: Option<i32>,
+    always_on_top: bool,
+) -> Result<(), String> {
+    let app = window.app_handle().clone();
+    // An early tray action controls visibility, but the saved stacking preference still applies.
+    bubble_set_always_on_top(window, always_on_top)?;
     if app.try_state::<BubbleVisibilityChosen>().is_some() {
         return Ok(());
     }
@@ -1726,16 +1750,13 @@ fn show_bubble_window(app: &tauri::AppHandle, target: BubblePosition) -> Result<
         .ok()
         .map(|position| WindowPoint::new(position.x, position.y));
     let saved = target.requested(current);
+    let size = physical_window_size(&bubble)?;
+    // First launch stays clear of the taskbar. Honor the entire display for user placement.
     let area = saved
         .filter(|point| saved_bubble_position_is_usable(*point))
-        .map(|point| work_area_for_point(&bubble, point))
+        .map(|point| bubble_bounds(&bubble, point, size))
         .unwrap_or_else(|| work_area_for_window(&bubble));
-    let position = resolve_bubble_position(
-        saved,
-        area,
-        physical_window_size(&bubble)?,
-        WINDOW_SAFE_MARGIN,
-    );
+    let position = resolve_bubble_position(saved, area, size);
     if current != Some(position) {
         bubble
             .set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
@@ -1743,7 +1764,20 @@ fn show_bubble_window(app: &tauri::AppHandle, target: BubblePosition) -> Result<
             )))
             .map_err(|error| error.to_string())?;
     }
-    set_window_visibility(&bubble, true)
+    set_window_visibility(&bubble, true)?;
+    #[cfg(windows)]
+    windows_native::raise_bubble(bubble.hwnd().map_err(|error| error.to_string())?.0 as _)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn bubble_set_always_on_top(window: tauri::WebviewWindow, enabled: bool) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW_LABEL {
+        return Err("Change bubble preferences in Settings.".into());
+    }
+    webview_window(window.app_handle(), BUBBLE_WINDOW_LABEL)?
+        .set_always_on_top(enabled)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -1753,12 +1787,16 @@ fn bubble_restore(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn bubble_drag(window: tauri::WebviewWindow, x: f64, y: f64) -> Result<(), String> {
+fn bubble_drag(window: tauri::WebviewWindow, x: f64, y: f64, raise: bool) -> Result<(), String> {
     if window.label() != BUBBLE_WINDOW_LABEL {
         return Err("Only the bubble can be dragged.".into());
     }
-    // A short drag can finish before Windows receives the native drag request.
-    // Account for the movement since pointer-down and retain the original grip.
+    // Keep pointer capture in the webview. The system title-bar move loop can
+    // snap a window back into the work area when dropped above the taskbar.
+    #[cfg(windows)]
+    if raise {
+        windows_native::raise_bubble(window.hwnd().map_err(|error| error.to_string())?.0 as _)?;
+    }
     let scale = window.scale_factor().map_err(|error| error.to_string())?;
     let cursor = window
         .cursor_position()
@@ -1768,15 +1806,9 @@ fn bubble_drag(window: tauri::WebviewWindow, x: f64, y: f64) -> Result<(), Strin
         (cursor.x - (x * scale).clamp(0., size.width as f64)).round() as i32,
         (cursor.y - (y * scale).clamp(0., size.height as f64)).round() as i32,
     );
-    let position = clamp_window_position(
-        point,
-        work_area_for_point(&window, point.window_center(size)),
-        size,
-        WINDOW_SAFE_MARGIN,
-    );
+    let position = clamp_window_position(point, bubble_bounds(&window, point, size), size, 0);
     window
         .set_position(tauri::PhysicalPosition::new(position.x, position.y))
-        .and_then(|_| window.start_dragging())
         .map_err(|error| error.to_string())
 }
 
@@ -1798,7 +1830,11 @@ fn position_quick_popover(app: &tauri::AppHandle) -> Result<(), String> {
         position,
         size,
         physical_window_size(&popover)?.scaled(scale / popover_scale),
-        work_area_for_point(&bubble, position.window_center(size)),
+        bounds_for_point(
+            &bubble,
+            position.window_center(size),
+            work_area_from_monitor,
+        ),
         WINDOW_SAFE_MARGIN,
         scale,
     );
@@ -1934,12 +1970,8 @@ fn refresh_utility_geometry(window: &tauri::Window) {
                 (bubble.outer_position(), physical_window_size(&bubble))
             {
                 let point = WindowPoint::new(position.x, position.y);
-                let clamped = clamp_window_position(
-                    point,
-                    work_area_for_point(&bubble, point.window_center(size)),
-                    size,
-                    WINDOW_SAFE_MARGIN,
-                );
+                let clamped =
+                    clamp_window_position(point, bubble_bounds(&bubble, point, size), size, 0);
                 if clamped != point {
                     let _ = bubble.set_position(tauri::Position::Physical(
                         tauri::PhysicalPosition::new(clamped.x, clamped.y),
@@ -2007,7 +2039,8 @@ pub fn run() {
                 windows_native::guard_utility_window(popover.hwnd()?.0 as _, bubble_hwnd)?;
                 // Windows can apply its default minimum width during creation,
                 // before Tao's configured size constraints are active.
-                bubble.set_size(tauri::LogicalSize::new(56.0, 56.0))?;
+                bubble.set_size(tauri::LogicalSize::new(44.0, 44.0))?;
+                windows_native::shape_bubble(bubble_hwnd)?;
             }
             setup_tray(app)?;
             Ok(())
@@ -2025,6 +2058,12 @@ pub fn run() {
                     } else if let Some(webview) = window.app_handle().get_webview_window(label) {
                         let _ = set_window_visibility(&webview, false);
                     }
+                }
+            }
+            #[cfg(windows)]
+            if label == BUBBLE_WINDOW_LABEL && matches!(event, WindowEvent::Resized(_)) {
+                if let Ok(hwnd) = window.hwnd() {
+                    let _ = windows_native::shape_bubble(hwnd.0 as _);
                 }
             }
             if (label == BUBBLE_WINDOW_LABEL && matches!(event, WindowEvent::Moved(_)))
@@ -2056,6 +2095,7 @@ pub fn run() {
             backend_restart,
             bubble_show,
             bubble_restore,
+            bubble_set_always_on_top,
             bubble_drag,
             bubble_hide,
             quick_popover_toggle,
@@ -2506,22 +2546,17 @@ mod tests {
     #[test]
     fn bubble_position_defaults_and_rejects_hidden_api_root() {
         let area = WorkArea::new(0, 0, 1920, 1080);
-        let size = WindowSize::new(56, 56);
+        let size = WindowSize::new(44, 44);
         let current = Some(WindowPoint::new(120, 90));
         assert_eq!(BubblePosition::Current.requested(current), current);
-        for point in [
-            None,
-            Some(WindowPoint::new(0, 0)),
-            Some(WindowPoint::new(-32000, -32000)),
-        ] {
+        for point in [None, Some(WindowPoint::new(-32000, -32000))] {
             assert_eq!(
                 resolve_bubble_position(
                     BubblePosition::Startup(point).requested(current),
                     area,
-                    size,
-                    16
+                    size
                 ),
-                WindowPoint::new(1848, 1008)
+                WindowPoint::new(1860, 1020)
             );
         }
     }
@@ -2534,13 +2569,13 @@ mod tests {
         let area = select_work_area(saved, &[primary, secondary], primary);
         assert_eq!(area, secondary);
         assert_eq!(
-            resolve_bubble_position(Some(saved), area, WindowSize::new(84, 84), 16),
+            resolve_bubble_position(Some(saved), area, WindowSize::new(66, 66)),
             saved
         );
         let area = select_work_area(saved, &[primary], primary);
         assert_eq!(
-            resolve_bubble_position(Some(saved), area, WindowSize::new(112, 112), 16),
-            WindowPoint::new(16, 400)
+            resolve_bubble_position(Some(saved), area, WindowSize::new(88, 88)),
+            WindowPoint::new(0, 400)
         );
     }
 
@@ -2566,13 +2601,38 @@ mod tests {
     fn a_drag_across_a_monitor_edge_follows_the_bubble_center() {
         let left = WorkArea::new(-1920, 0, 1920, 1040);
         let right = WorkArea::new(0, 0, 1920, 1040);
-        for width in [56, 84, 112] {
+        for width in [44, 55, 66, 88] {
             let size = WindowSize::new(width, width);
-            for (offset, expected, x) in [(-1, left, -width - 16), (1, right, 16)] {
+            for (offset, expected, x) in [(-1, left, -width), (1, right, 0)] {
                 let point = WindowPoint::new(offset - width / 2, 200);
                 let area = select_work_area(point.window_center(size), &[left, right], left);
                 assert_eq!(area, expected);
-                assert_eq!(clamp_window_position(point, area, size, 16).x, x);
+                assert_eq!(clamp_window_position(point, area, size, 0).x, x);
+            }
+        }
+    }
+
+    #[test]
+    fn the_bubble_can_use_the_taskbar_and_all_corners_but_history_stays_in_the_work_area() {
+        let screen = WorkArea::new(0, 0, 1920, 1080);
+        let work = WorkArea::new(0, 0, 1920, 1032);
+        for width in [44, 55, 66, 77, 88] {
+            let size = WindowSize::new(width, width);
+            for x in [0, 1920 - width] {
+                for y in [0, 1080 - width] {
+                    let point = WindowPoint::new(x, y);
+                    assert_eq!(resolve_bubble_position(Some(point), screen, size), point);
+                    let history = place_popover_for_bubble(
+                        point,
+                        size,
+                        WindowSize::new(328, 240),
+                        work,
+                        WINDOW_SAFE_MARGIN,
+                        1.0,
+                    );
+                    assert!((16..=1920 - 328 - 16).contains(&history.position.x));
+                    assert!((16..=1032 - 240 - 16).contains(&history.position.y));
+                }
             }
         }
     }
@@ -2584,19 +2644,17 @@ mod tests {
             resolve_bubble_position(
                 Some(WindowPoint::new(5000, 4000)),
                 area,
-                WindowSize::new(112, 112),
-                16
+                WindowSize::new(88, 88)
             ),
-            WindowPoint::new(1172, 722)
+            WindowPoint::new(1212, 762)
         );
         assert_eq!(
             resolve_bubble_position(
                 Some(WindowPoint::new(-400, 10)),
                 area,
-                WindowSize::new(112, 112),
-                16
+                WindowSize::new(88, 88)
             ),
-            WindowPoint::new(116, 66)
+            WindowPoint::new(100, 50)
         );
     }
 
@@ -2611,6 +2669,15 @@ mod tests {
             .unwrap();
         assert_eq!(main["minWidth"], 480);
         assert_eq!(main["minHeight"], 420);
+        let bubble = windows
+            .iter()
+            .find(|w| w["label"] == BUBBLE_WINDOW_LABEL)
+            .unwrap();
+        for property in ["width", "height", "minWidth", "minHeight"] {
+            assert_eq!(bubble[property], 44);
+        }
+        assert_eq!(bubble["alwaysOnTop"], true);
+        assert_eq!(bubble["focusable"], false);
         let popover = windows
             .iter()
             .find(|w| w["label"] == QUICK_POPOVER_WINDOW_LABEL)

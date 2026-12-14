@@ -120,7 +120,17 @@ describe('native frontend contracts with controlled native calls', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
     expect(invokeMock).not.toHaveBeenCalledWith('bubble_show', expect.anything())
     await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
-    expect(invokeMock).toHaveBeenCalledExactlyOnceWith('bubble_show', { x: 1500, y: 80 })
+    expect(invokeMock).toHaveBeenCalledExactlyOnceWith('bubble_show', { x: 1500, y: 80, alwaysOnTop: true })
+  })
+
+  it('restores a saved normal stacking order at the exact origin', async () => {
+    localStorage.setItem('local-dictation-bubble-always-on-top', 'false')
+    const bridge = createMockBridge()
+    const status: BackendStatus = { status: 'ready', owned: true, message: '', log_path: '' }
+    await act(async () => {
+      render(<BridgeContext.Provider value={bridge}><BackendStatusContext.Provider value={context(status)}><TauriBubbleController /></BackendStatusContext.Provider></BridgeContext.Provider>)
+    })
+    expect(invokeMock).toHaveBeenCalledWith('bubble_show', { x: 0, y: 0, alwaysOnTop: false })
   })
 
   it('debounces bubble moves into a position-only patch without reading settings', async () => {

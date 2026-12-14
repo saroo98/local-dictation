@@ -12,7 +12,10 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{GetLastError, GlobalFree, HGLOBAL, HWND, LPARAM, LRESULT, NO_ERROR, WPARAM},
+    Foundation::{
+        GetLastError, GlobalFree, HGLOBAL, HWND, LPARAM, LRESULT, NO_ERROR, RECT, WPARAM,
+    },
+    Graphics::Gdi::{CreateEllipticRgn, DeleteObject, SetWindowRgn},
     System::{
         DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
         JobObjects::{
@@ -32,12 +35,13 @@ use windows_sys::Win32::{
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            CallNextHookEx, EnumChildWindows, GetAncestor, GetWindowLongPtrW,
-            GetWindowThreadProcessId, PostMessageW, RemovePropW, SetPropW, SetWindowsHookExW,
-            UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, GWLP_HINSTANCE, HC_ACTION, HHOOK,
-            MA_NOACTIVATE, MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_CLOSE, WM_CREATE, WM_LBUTTONDOWN,
-            WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_PARENTNOTIFY, WM_RBUTTONDOWN,
-            WM_SHOWWINDOW, WM_XBUTTONDOWN,
+            CallNextHookEx, EnumChildWindows, GetAncestor, GetWindowLongPtrW, GetWindowRect,
+            GetWindowThreadProcessId, PostMessageW, RemovePropW, SetPropW, SetWindowPos,
+            SetWindowsHookExW, UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, GWLP_HINSTANCE,
+            HC_ACTION, HHOOK, HWND_TOP, MA_NOACTIVATE, MSLLHOOKSTRUCT, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, WH_MOUSE_LL, WM_CLOSE, WM_CREATE, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+            WM_MOUSEACTIVATE, WM_NCDESTROY, WM_PARENTNOTIFY, WM_RBUTTONDOWN, WM_SHOWWINDOW,
+            WM_XBUTTONDOWN,
         },
     },
 };
@@ -436,6 +440,46 @@ unsafe extern "system" fn install_child_guard(hwnd: HWND, _data: LPARAM) -> i32 
     1
 }
 
+// Keep the transparent corners out of hit testing over other apps and the taskbar.
+pub(crate) fn shape_bubble(hwnd: HWND) -> Result<(), String> {
+    unsafe {
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return Err(last_error("Could not measure bubble"));
+        }
+        let region = CreateEllipticRgn(0, 0, rect.right - rect.left, rect.bottom - rect.top);
+        if region.is_null() {
+            return Err(last_error("Could not shape bubble"));
+        }
+        // Windows owns the region only after a successful call.
+        if SetWindowRgn(hwnd, region, 1) == 0 {
+            let error = last_error("Could not apply bubble shape");
+            DeleteObject(region);
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+// Raise within the current topmost or normal band without activating the window.
+pub(crate) fn raise_bubble(hwnd: HWND) -> Result<(), String> {
+    if unsafe {
+        SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        )
+    } == 0
+    {
+        return Err(last_error("Could not bring bubble forward"));
+    }
+    Ok(())
+}
+
 /// Called on Tauri's UI thread, after the WebView is created and before show.
 pub(crate) fn guard_utility_window(hwnd: HWND, bubble: HWND) -> Result<(), String> {
     mark_app_window(hwnd)?;
@@ -465,6 +509,57 @@ mod tests {
         thread,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn bubble_region_and_z_order_work_without_showing_or_activating_a_window() {
+        use windows_sys::{
+            core::w,
+            Win32::{
+                Graphics::Gdi::{CreateRectRgn, GetWindowRgn, PtInRegion},
+                UI::WindowsAndMessaging::{
+                    CreateWindowExW, DestroyWindow, IsWindowVisible, GWL_EXSTYLE, HWND_NOTOPMOST,
+                    HWND_TOPMOST, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_POPUP,
+                },
+            },
+        };
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                44,
+                44,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            assert!(!hwnd.is_null());
+            for (order, pinned, size) in [(HWND_TOPMOST, true, 44), (HWND_NOTOPMOST, false, 88)] {
+                assert_ne!(
+                    SetWindowPos(hwnd, order, 0, 0, size, size, SWP_NOACTIVATE),
+                    0
+                );
+                shape_bubble(hwnd).unwrap();
+                raise_bubble(hwnd).unwrap();
+                let region = CreateRectRgn(0, 0, 0, 0);
+                assert_ne!(GetWindowRgn(hwnd, region), 0);
+                assert_eq!(PtInRegion(region, 0, 0), 0);
+                assert_ne!(PtInRegion(region, size / 2, size / 2), 0);
+                assert_ne!(PtInRegion(region, size / 2, size - 2), 0);
+                DeleteObject(region);
+                assert_eq!(
+                    GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0,
+                    pinned
+                );
+                assert_eq!(IsWindowVisible(hwnd), 0);
+            }
+            DestroyWindow(hwnd);
+        }
+    }
 
     #[test]
     fn clipboard_payload_uses_terminated_unicode_without_opening_the_clipboard() {

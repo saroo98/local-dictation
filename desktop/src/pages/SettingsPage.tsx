@@ -18,6 +18,7 @@ import { themeModes, themePresets } from '@/theme/theme-presets'
 import { useTheme } from '@/theme/use-theme'
 import { validHotkey } from '@/lib/hotkey'
 import { localModelTier, orderedModels } from '@/lib/models'
+import { bubbleAlwaysOnTop, setBubbleAlwaysOnTop } from '@/tauri/windowControls'
 
 const starterDeviceChoices = deviceModeChoices.map((choice) =>
   choice.value === 'auto' ? { ...choice, label: 'Auto (CPU)' } : choice,
@@ -44,6 +45,8 @@ export function SettingsPage() {
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [browsing, setBrowsing] = useState(false)
+  const [onTop, setOnTop] = useState(bubbleAlwaysOnTop)
+  const [changingOnTop, setChangingOnTop] = useState(false)
   const [modelsError, setModelsError] = useState<string | null>(null)
   const [modelsRetry, setModelsRetry] = useState(0)
   const savePending = useRef(false)
@@ -100,6 +103,16 @@ export function SettingsPage() {
     })
     setSaved(false)
     setSaveError(null)
+  }
+
+  async function changeOnTop(enabled: boolean) {
+    setChangingOnTop(true)
+    try {
+      await setBubbleAlwaysOnTop(enabled)
+      setOnTop(enabled)
+    } catch {
+      toast.error('Could not change Always on top. Try again.')
+    } finally { setChangingOnTop(false) }
   }
 
   async function browse() {
@@ -278,6 +291,19 @@ export function SettingsPage() {
                 onValueChange={(preset) => theme.setPreset(preset as ThemePreset)}
                 options={themePresets}
               />
+            </SettingsField>
+            <SettingsField id="bubble-on-top" label="Floating bubble">
+              <label className="flex min-h-9 cursor-pointer items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  id="bubble-on-top"
+                  checked={onTop}
+                  disabled={changingOnTop}
+                  onChange={(event) => void changeOnTop(event.target.checked)}
+                  className="size-4 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                />
+                Always on top
+              </label>
             </SettingsField>
             <SettingsField id="text-format" label="Text Format">
               <SimpleSelect
