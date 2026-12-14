@@ -157,7 +157,9 @@ class PasteTarget:
 
 
 recording = False
-dictation_paused = False
+# A paused upgrade can relaunch without opening the microphone, even briefly.
+# This is a launch option, not a change to the user's saved preferences.
+dictation_paused = os.environ.pop("LOCAL_DICTATION_START_PAUSED", "") == "1"
 transcribing = False
 no_speech = False
 speech_unrecognized = False

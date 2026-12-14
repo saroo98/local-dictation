@@ -2074,6 +2074,17 @@ pub fn run() {
                 windows_native::mark_app_window(main.hwnd()?.0 as _)?;
                 let bubble = webview_window(app.handle(), BUBBLE_WINDOW_LABEL)?;
                 let popover = webview_window(app.handle(), QUICK_POPOVER_WINDOW_LABEL)?;
+                for utility in [&bubble, &popover] {
+                    utility.with_webview(|webview| {
+                        if let Err(error) =
+                            windows_native::configure_utility_webview(&webview.controller())
+                        {
+                            eprintln!(
+                                "Could not disable browser commands in utility window: {error}"
+                            );
+                        }
+                    })?;
+                }
                 let bubble_hwnd = bubble.hwnd()?.0 as _;
                 windows_native::guard_utility_window(bubble_hwnd, std::ptr::null_mut())?;
                 windows_native::guard_utility_window(popover.hwnd()?.0 as _, bubble_hwnd)?;
