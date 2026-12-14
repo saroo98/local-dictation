@@ -60,6 +60,7 @@ function createBridge(overrides: Partial<Bridge> = {}): Bridge {
     startRecording: vi.fn(async () => undefined),
     stopRecording: vi.fn(async () => undefined),
     toggleRecording: vi.fn(async () => undefined),
+    setPaused: vi.fn(async () => undefined),
     pickExportFolder: vi.fn(async () => null),
     retryResources: vi.fn(async () => undefined),
     getBackendStatus: vi.fn(async () => readyBackend),
@@ -143,7 +144,7 @@ describe('UI polish fixes', () => {
     expect(onChange).toHaveBeenNthCalledWith(4, '')
   })
 
-  it('shows the four-action footer as a noninteractive preview', () => {
+  it('shows the five-action footer as a noninteractive preview', () => {
     render(
       <QuickHistoryPopoverPreview
         entries={[
@@ -159,6 +160,7 @@ describe('UI polish fixes', () => {
     expect(screen.queryByRole('button', { name: /settings/i })).not.toBeInTheDocument()
     expect(screen.getByText('History')).toBeInTheDocument()
     expect(screen.getByText('Tray')).toBeInTheDocument()
+    expect(screen.getByText('Pause')).toBeInTheDocument()
     expect(screen.getByText('Close')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /close app/i })).not.toBeInTheDocument()
   })

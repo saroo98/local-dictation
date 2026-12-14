@@ -157,6 +157,7 @@ class PasteTarget:
 
 
 recording = False
+dictation_paused = False
 transcribing = False
 no_speech = False
 speech_unrecognized = False
@@ -1243,9 +1244,11 @@ def control_microphone_levels(args: dict) -> dict[str, float]:
         raise ValueError("Only the managing desktop can monitor microphones.")
     if type(args.get("all")) is not bool:
         raise ValueError("all must be a boolean.")
+    if dictation_paused:
+        return {}
     if args["all"] and not (loading or shutting_down or recording or transcribing):
         with _microphone_driver() as sd:
-            if not (loading or shutting_down or recording or transcribing):
+            if not (dictation_paused or loading or shutting_down or recording or transcribing):
                 if meter_devices is None:
                     meter_devices = _microphones(sd)
                 selected = SETTINGS["microphone"] if microphone_active() else None
@@ -1356,15 +1359,17 @@ def control_state_data(*, include_transcript: bool = True, after_revision: int |
         transcript = latest_transcript if include_transcript else None
         transcript_at = latest_transcript_at if transcript else None
         is_loading = loading
-        ready = is_recording or (not is_loading and model_ready() and microphone_active())
+        paused = dictation_paused
+        ready = is_recording or (not paused and not is_loading and model_ready() and microphone_active())
         error = " ".join(filter(None, (operation_error, history_write_error)))
         error = error or persistence.read_errors.get(config.SETTINGS_FILE, "") or persistence.read_errors.get(config.TRANSCRIPT_HISTORY_FILE, "")
-        if not ready and not is_loading and not is_transcribing and model is not None and not error:
+        if not paused and not ready and not is_loading and not is_transcribing and model is not None and not error:
             error = ("Microphone unavailable. Check the input device and retry recording resources."
                      if model_ready() else "Turbo Q5 stopped. Retry recording resources or select another model.")
 
     return {
         "state_revision": revision,
+        "paused": paused,
         "recording": is_recording,
         "transcribing": is_transcribing,
         "waiting_for_target_click": is_waiting,
@@ -1427,6 +1432,8 @@ def control_retry_resources() -> dict:
     if root is None:
         raise ValueError("Event loop is not ready.")
     with state_lock:
+        if dictation_paused:
+            raise ValueError("Resume dictation first.")
         if loading or recording or transcribing:
             raise ValueError("Resources are busy. Please wait.")
         loading = True
@@ -1499,7 +1506,7 @@ def control_set_settings(args: dict) -> dict:
             prepared_listener = start_hotkey_listener(cleaned['hotkey'], strict=True)
             listener_prepared = True
         if switch_microphone:
-            stream_to_close = _open_microphone(cleaned["microphone"], activate=reload_needed or model_ready())
+            stream_to_close = _open_microphone(cleaned["microphone"], activate=not dictation_paused and (reload_needed or model_ready()))
         settings.save_settings(cleaned, recover=recover)
         with state_lock:
             SETTINGS = cleaned
@@ -1507,7 +1514,7 @@ def control_set_settings(args: dict) -> dict:
             if switch_microphone:
                 audio_stream, stream_to_close = stream_to_close, audio_stream
             if reload_needed or (switch_microphone and model_ready()):
-                operation_error = "" if microphone_active() else "Recording unavailable: microphone is not initialized. Retry recording resources."
+                operation_error = "" if dictation_paused or microphone_active() else "Recording unavailable: microphone is not initialized. Retry recording resources."
         if hotkey_changed:
             previous_listener, hotkey_listener = hotkey_listener, prepared_listener
             listener_prepared = False
@@ -1518,7 +1525,7 @@ def control_set_settings(args: dict) -> dict:
                     log_exception('Previous shortcut listener cleanup failed', exc)
                     operation_error = f"Shortcut changed, but previous listener cleanup failed: {exc}"
         if root is not None and not visual_shell_enabled(backend_owner):
-            if reload_needed and not microphone_active():
+            if reload_needed and not dictation_paused and not microphone_active():
                 initialize_resources()
         elif root is not None:
             root.after(0, redraw_bubble_current_state)
@@ -1551,13 +1558,56 @@ def control_set_settings(args: dict) -> dict:
             notify_state_changed()
 
 
+def set_dictation_paused(pause: bool) -> None:
+    """Release capture while keeping the model and history available."""
+    global dictation_paused, audio_stream, loading, operation_error
+    global waiting_for_target_click, paste_after_transcription, current_recording_session_id
+    global pending_clipboard_sequence, pending_clipboard_retry
+    with state_lock:
+        if recording or transcribing or loading or shutting_down:
+            raise ValueError("Finish the current recording or wait for dictation to be ready.")
+        if dictation_paused == pause:
+            return
+        loading = True
+        if pause:
+            dictation_paused = True
+            stream, audio_stream = audio_stream, None
+            current_recording_session_id = 0
+            waiting_for_target_click = pending_clipboard_retry = False
+            paste_after_transcription = pending_clipboard_sequence = None
+            if operation_error in (PASTE_ERROR, CLIPBOARD_ERROR):
+                operation_error = ""
+    try:
+        if pause:
+            with _microphone_driver():
+                meters.close()
+                if stream is not None:
+                    _close_microphone(stream)
+        else:
+            stream = _open_microphone(SETTINGS["microphone"], activate=model_ready())
+            with state_lock:
+                audio_stream = stream
+                dictation_paused = False
+                if stream is not None:
+                    operation_error = ""
+    finally:
+        with state_lock:
+            loading = False
+        notify_state_changed()
+
+
 def control_schedule_recording_action(command: str) -> dict:
     if root is None:
         raise ValueError("Tk root is not ready.")
 
     # API commands and shortcuts share a single order without waiting on Tk.
     with recording_action_lock:
+        if command in ("pause-dictation", "resume-dictation"):
+            set_dictation_paused(command == "pause-dictation")
+            return {"accepted": True, "state": control_state_data(include_transcript=False)}
         with state_lock:
+            if dictation_paused:
+                raise ValueError("Resume dictation first.")
             if loading:
                 raise ValueError("Resources are loading. Please wait.")
             if not recording and command != "stop-recording" and (not model_ready() or not microphone_active()):
@@ -2607,7 +2657,7 @@ def start_recording(source: str = "unknown") -> bool:
     global recording_adc_start, recording_adc_end, operation_error
 
     with state_lock:
-        if recording or transcribing or loading or shutting_down:
+        if dictation_paused or recording or transcribing or loading or shutting_down:
             return False
         if not model_ready() or not microphone_active():
             operation_error = operation_error or "Recording is unavailable. Check the model and microphone, then retry initialization."
@@ -4848,7 +4898,7 @@ def is_valid_hotkey(raw: str) -> bool:
 
 
 def on_hotkey_toggle() -> None:
-    if shutting_down or root is None or transcribing or loading:
+    if dictation_paused or shutting_down or root is None or transcribing or loading:
         return
     # Tk calls from another thread can block the Windows keyboard hook.
     hotkey_events.put((current_recording_session_id, recording))
@@ -5135,7 +5185,7 @@ PASTE_ERROR = "Paste was not delivered. Text retained. Click a writable text fie
 
 
 def delivery_is_current(session_id: int, revision: int, request: Optional[PasteTarget] = None) -> bool:
-    return (not shutting_down and current_recording_session_id == session_id and history_revision == revision
+    return (not dictation_paused and not shutting_down and current_recording_session_id == session_id and history_revision == revision
             and (request is None or request is paste_after_transcription))
 
 
@@ -5876,7 +5926,7 @@ def initialize_resources(initial_recording: bool = False) -> None:
                         model = pending.result()
         elif not model_ready():
             model = load_model()
-        if not shutting_down and not microphone_active():
+        if not dictation_paused and not shutting_down and not microphone_active():
             audio_stream = _open_microphone(SETTINGS["microphone"], sd)
     except Exception as exc:
         log_exception("Resource initialization failed", exc)

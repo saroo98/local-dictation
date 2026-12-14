@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
-import { Check, Copy, History, Minimize2, Settings, X } from 'lucide-react'
+import { Check, Copy, History, Minimize2, Pause, Play, Settings, X } from 'lucide-react'
 import { toast } from 'sonner'
 
 import type { HistoryEntry } from '@/bridge/types'
@@ -19,17 +19,20 @@ const footer = [
   ['Settings', Settings],
   ['History', History],
   ['Tray', Minimize2],
+  ['Pause', Pause],
   ['Close', X],
 ] as const
 
 interface QuickHistoryPanelProps {
   entries: HistoryEntry[]
   placement?: PopoverPlacement
+  paused?: boolean
+  pauseDisabled?: boolean
   actions?: Record<typeof footer[number][0], () => void>
   children?: ReactNode
 }
 
-export function QuickHistoryPanel({ entries, placement, actions, children }: QuickHistoryPanelProps) {
+export function QuickHistoryPanel({ entries, placement, actions, paused, pauseDisabled, children }: QuickHistoryPanelProps) {
   const rowId = useId()
   const [copied, setCopied] = useState<{ entry: HistoryEntry; index: number } | null>(null)
   const [copying, setCopying] = useState(false)
@@ -84,12 +87,15 @@ export function QuickHistoryPanel({ entries, placement, actions, children }: Qui
         {children ?? (entries.length === 0 && <p className="m-auto text-xs text-muted-foreground">No recent transcripts yet</p>)}
       </div>
       {copied && entries[copied.index] === copied.entry ? <span className="sr-only" role="status">Copied transcript</span> : null}
-      <div className="@container grid shrink-0 grid-cols-[1.15fr_1fr_0.9fr_0.9fr] border-t border-border pt-1.5 text-[11px] leading-4 font-medium text-muted-foreground">
-        {footer.map(([label, Icon]) => {
-          const content = <><Icon aria-hidden="true" className="size-3.5 shrink-0 @max-[270px]:hidden" />{label}</>
-          const item = 'flex h-7 items-center justify-center gap-1'
+      <div className="@container grid shrink-0 grid-flow-col auto-cols-auto border-t border-border pt-1.5 text-[11px] leading-4 font-medium text-muted-foreground">
+        {footer.map(([label, DefaultIcon]) => {
+          const resume = label === 'Pause' && paused
+          const Icon = resume ? Play : DefaultIcon
+          const content = <><Icon aria-hidden="true" className="size-3 shrink-0 @max-[285px]:hidden" />{resume ? 'Resume' : label}</>
+          const item = 'flex h-7 items-center justify-center gap-0.5'
           return actions ? (
-            <button key={label} type="button" onClick={actions[label]} className={cn(item, 'rounded-md transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none')}>
+            <button key={label} type="button" onClick={actions[label]} disabled={label === 'Pause' && pauseDisabled}
+              className={cn(item, 'rounded-md transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50', resume && 'text-primary')}>
               {content}
             </button>
           ) : <span key={label} className={item}>{content}</span>

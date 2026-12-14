@@ -1,4 +1,4 @@
-import { AlertTriangle, Clipboard, Ellipsis, MessageSquareWarning, AudioLines, Square } from 'lucide-react'
+import { AlertTriangle, Clipboard, Ellipsis, MessageSquareWarning, AudioLines, Pause, Square } from 'lucide-react'
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 
 import { useBridge } from '@/bridge/bridgeContext'
@@ -32,11 +32,12 @@ function StateIcon({ status }: { status: AppState['status'] }) {
 }
 
 function bubbleTitle(state: AppState | null) {
+  if (state?.paused) return 'Dictation paused. Right-click and choose Resume.'
   if (state?.connection_error || state?.error) return state.connection_error || state.error
   if (!state || state.loading) return 'Loading recording resources'
   if (state.transcribing) return 'Transcribing'
   if (state.recording) return 'Stop recording'
-  if (state.waiting_for_target_click) return 'Click in a text field to paste. Click the bubble to record again.'
+  if (state.waiting_for_target_click) return 'Click in a text field to paste. For game chat, try Shift+click and release Shift.'
   if (state.speech_unrecognized) return 'Speech detected, no transcript. Nothing was copied. Click to try again.'
   if (state.no_speech) return 'No speech detected. Click to try again.'
   return 'Start recording. Right-click to toggle Quick History.'
@@ -132,6 +133,10 @@ export function FloatingBubbleSurface() {
 
   async function changeRecording() {
     if (actionPending.current) return
+    if (state?.paused) {
+      await toggleQuickPopoverWindow().catch(() => showMainWindow('recording'))
+      return
+    }
     if (recordingDisabled) {
       if (state?.connected === false || (state?.recording_ready === false && !state.loading && !state.transcribing)) {
         await showMainWindow('help').catch(() => undefined)
@@ -218,9 +223,9 @@ export function FloatingBubbleSurface() {
     <main className="grid h-screen w-screen place-items-center bg-transparent" onContextMenu={(event) => void togglePopover(event)}>
       <button
         type="button"
-        aria-label="Toggle recording"
+        aria-label={state?.paused ? 'Dictation paused. Open Quick History' : 'Toggle recording'}
         aria-pressed={Boolean(state?.recording)}
-        aria-disabled={recordingDisabled}
+        aria-disabled={!state?.paused && recordingDisabled}
         aria-busy={pending || Boolean(state?.loading || state?.transcribing)}
         title={bubbleTitle(state)}
         onPointerDown={beginDrag}
@@ -231,10 +236,10 @@ export function FloatingBubbleSurface() {
         onClick={handleClick}
         className={cn(
           'grid size-full cursor-pointer touch-none place-items-center rounded-full border-0 outline-none select-none hover:brightness-110 focus-visible:inset-ring-2 focus-visible:inset-ring-ring active:brightness-95 motion-safe:transition-[scale,filter] motion-safe:duration-150 motion-safe:active:scale-95',
-          iconClasses[status],
+          state?.paused ? 'bg-slate-600 text-white' : iconClasses[status],
         )}
       >
-        {showResult && !expired && ResultIcon ? <ResultIcon className="h-5 w-5" /> : <StateIcon status={status} />}
+        {state?.paused ? <Pause className="size-4 fill-current" /> : showResult && !expired && ResultIcon ? <ResultIcon className="h-5 w-5" /> : <StateIcon status={status} />}
       </button>
     </main>
   )

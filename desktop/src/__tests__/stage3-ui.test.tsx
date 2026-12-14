@@ -73,6 +73,7 @@ function createTestBridge(overrides: Partial<Bridge> = {}): Bridge {
     startRecording: vi.fn(async () => undefined),
     stopRecording: vi.fn(async () => undefined),
     toggleRecording: vi.fn(async () => undefined),
+    setPaused: vi.fn(async () => undefined),
     pickExportFolder: vi.fn(async () => null),
     retryResources: vi.fn(async () => undefined),
     getBackendStatus: vi.fn(async () => readyBackend),

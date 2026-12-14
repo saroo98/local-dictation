@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { BackendStatusProvider } from '@/bridge/BackendStatusProvider'
 import { BridgeContext } from '@/bridge/bridgeContext'
+import { createMockBridge } from '@/bridge/mockBridge'
 import { useBackendStatus } from '@/bridge/useBackendStatus'
 import type { AppState, BackendStatus, Bridge, Settings } from '@/bridge/types'
 import { FloatingBubbleSurface } from '@/components/dictation/FloatingBubbleSurface'
@@ -95,6 +96,7 @@ function createBridge(overrides: Partial<Bridge> = {}): Bridge {
     startRecording: vi.fn(async () => undefined),
     stopRecording: vi.fn(async () => undefined),
     toggleRecording: vi.fn(async () => undefined),
+    setPaused: vi.fn(async () => undefined),
     pickExportFolder: vi.fn(async () => null),
     retryResources: vi.fn(async () => undefined),
     getBackendStatus: vi.fn(async () => notRunning),
@@ -290,7 +292,31 @@ describe('stage 6 device and Tauri surfaces', () => {
     expect(invokeMock).not.toHaveBeenCalledWith('main_window_show', expect.anything())
   })
 
-  it('React quick popover uses real history and four footer actions', async () => {
+  it('pauses from the footer and resumes without starting a recording', async () => {
+    const bridge = createMockBridge()
+    const user = userEvent.setup()
+    renderWithBridge(<><QuickHistoryPopoverSurface /><FloatingBubbleSurface /><RecordingPage /></>, bridge)
+    const pause = await screen.findByRole('button', { name: 'Pause' })
+    expect(pause.previousElementSibling).toHaveTextContent('Tray')
+    expect(pause.nextElementSibling).toHaveTextContent('Close')
+    await user.click(pause)
+    expect(await screen.findByRole('button', { name: 'Resume' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Start recording' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /Dictation paused/ })).toBeVisible()
+    expect(screen.queryByText('Recording needs attention')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Resume' }))
+    expect(await screen.findByRole('button', { name: 'Pause' })).toBeEnabled()
+    expect(await bridge.getState()).toMatchObject({ paused: false, recording: false, recording_ready: true })
+  })
+
+  it('keeps an active recording safe from Pause', async () => {
+    const bridge = createMockBridge()
+    await bridge.startRecording()
+    renderWithBridge(<QuickHistoryPopoverSurface />, bridge)
+    expect(await screen.findByRole('button', { name: 'Pause' })).toBeDisabled()
+  })
+
+  it('React quick popover uses real history and five footer actions', async () => {
     renderWithBridge(<QuickHistoryPopoverSurface />)
 
     expect(await screen.findByText('Recent transcript')).toBeInTheDocument()

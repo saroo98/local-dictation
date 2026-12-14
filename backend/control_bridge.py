@@ -103,7 +103,7 @@ class ControlCommandRouter:
         return "error"
 
     def _handle_json_command(self, command: str, args: dict[str, Any]) -> str:
-        if command in {"start-recording", "stop-recording", "toggle-recording"}:
+        if command in {"start-recording", "stop-recording", "toggle-recording", "pause-dictation", "resume-dictation"}:
             return self._run(command, lambda: self.actions.recording_action(command))
 
         no_arg_actions: dict[str, Callable[[], object]] = {

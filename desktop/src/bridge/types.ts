@@ -59,6 +59,7 @@ export interface AppState {
   recording: boolean
   transcribing: boolean
   waiting_for_target_click: boolean
+  paused?: boolean
   no_speech?: boolean
   speech_unrecognized?: boolean
   status: AppStatus
@@ -125,6 +126,7 @@ export interface Bridge {
   startRecording(): Promise<void>
   stopRecording(): Promise<void>
   toggleRecording(): Promise<void>
+  setPaused(paused: boolean): Promise<void>
   retryResources(): Promise<void>
   getBackendStatus(): Promise<BackendStatus>
   startBackend(): Promise<BackendStartResult>

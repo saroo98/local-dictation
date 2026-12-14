@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import threading
 import unittest
+from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
 import bubble_dictate as app
@@ -23,6 +24,58 @@ class AudioLatencyTests(unittest.TestCase):
             recording_last_audio_monotonic=None, recording_status_events=[],
         ))
         self.log = self.enterContext(patch.object(app, 'log'))
+
+    def test_pause_releases_inputs_cancels_paste_and_resumes_warm(self):
+        self.enterContext(patch.multiple(
+            app, dictation_paused=False, current_recording_session_id=7,
+            paste_after_transcription=app.PasteTarget(7), waiting_for_target_click=True,
+            pending_clipboard_sequence=10, pending_clipboard_retry=False, meters=Mock(),
+            removal_token="test", latest_transcript="Keep this", history_write_error="",
+        ))
+        self.enterContext(patch.object(app, '_microphone_driver', return_value=nullcontext()))
+        self.enterContext(patch.object(app, 'notify_state_changed'))
+        initial_model, initial_stream = app.model, app.audio_stream
+        new_stream = Mock(active=True)
+        with patch.object(app, '_open_microphone', return_value=new_stream) as reopen:
+            paused = app.control_schedule_recording_action('pause-dictation')['state']
+            self.assertTrue(paused['paused'])
+            self.assertFalse(paused['recording_ready'])
+            self.assertFalse(paused['waiting_for_target_click'])
+            self.assertIsNone(app.paste_after_transcription)
+            self.assertIsNone(app.pending_clipboard_sequence)
+            self.assertFalse(app.delivery_is_current(7, app.history_revision))
+            self.assertIsNone(app.audio_stream)
+            initial_stream.close.assert_called_once()
+            app.meters.close.assert_called_once()
+            self.assertEqual(app.control_microphone_levels({'all': True, 'token': 'test'}), {})
+            app.on_hotkey_toggle()
+            self.assertTrue(app.hotkey_events.empty())
+            self.assertFalse(app.start_recording())
+            with self.assertRaisesRegex(ValueError, 'Resume'):
+                app.control_schedule_recording_action('start-recording')
+            with self.assertRaisesRegex(ValueError, 'Resume'):
+                app.control_retry_resources()
+            reopen.assert_not_called()
+            resumed = app.control_schedule_recording_action('resume-dictation')['state']
+            self.assertFalse(resumed['paused'])
+            self.assertFalse(resumed['recording'])
+            self.assertTrue(resumed['recording_ready'])
+            self.assertIs(app.model, initial_model)
+            self.assertIs(app.audio_stream, new_stream)
+            self.assertEqual(app.latest_transcript, 'Keep this')
+            self.assertFalse(app.waiting_for_target_click)
+
+    def test_pause_refuses_active_capture_and_failed_resume_stays_paused(self):
+        with patch.object(app, 'recording', True), self.assertRaises(ValueError):
+            app.set_dictation_paused(True)
+        app.audio_stream.close.assert_not_called()
+        with (patch.multiple(app, dictation_paused=True, audio_stream=None),
+              patch.object(app, '_open_microphone', side_effect=ValueError('unplugged'))):
+            with self.assertRaisesRegex(ValueError, 'unplugged'):
+                app.set_dictation_paused(False)
+            self.assertTrue(app.dictation_paused)
+            self.assertFalse(app.loading)
+            self.assertIsNone(app.audio_stream)
 
     def test_api_hotkey_wakes_without_tk_or_raising_the_hidden_window(self):
         worker = threading.Thread(target=app.run_api_hotkeys, daemon=True)

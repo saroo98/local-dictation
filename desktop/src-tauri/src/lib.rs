@@ -324,9 +324,10 @@ fn request_timeout(request: &str) -> Result<Duration, String> {
     let envelope: serde_json::Value = serde_json::from_str(request)
         .map_err(|error| format!("Local bridge request is invalid JSON: {error}"))?;
     match envelope.get("cmd").and_then(serde_json::Value::as_str) {
-        Some("set-settings" | "retry-resources" | "list-microphones" | "delete-model") => {
-            Ok(RESOURCE_LOAD_TIMEOUT)
-        }
+        Some(
+            "set-settings" | "retry-resources" | "list-microphones" | "delete-model"
+            | "pause-dictation" | "resume-dictation",
+        ) => Ok(RESOURCE_LOAD_TIMEOUT),
         Some(_) => Ok(CONTROL_TIMEOUT),
         None => Err("Local bridge request requires a string command.".to_string()),
     }

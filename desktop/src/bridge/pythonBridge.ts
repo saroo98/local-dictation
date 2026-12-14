@@ -313,6 +313,9 @@ export function createPythonBridge(): Bridge {
     toggleRecording() {
       return recordingAction('toggle-recording')
     },
+    setPaused(paused) {
+      return action(paused ? 'pause-dictation' : 'resume-dictation').then(() => undefined)
+    },
     retryResources() {
       return action<{ accepted: boolean }>('retry-resources').then(() => undefined)
     },

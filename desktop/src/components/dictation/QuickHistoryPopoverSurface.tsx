@@ -13,9 +13,23 @@ export function QuickHistoryPopoverSurface() {
   const bridge = useBridge()
   const { state } = useRuntimeState()
   const [placement, setPlacement] = useState<PopoverPlacement>()
+  const [changing, setChanging] = useState(false)
+  const [pauseError, setPauseError] = useState('')
   const canRead = state !== null && state.connected !== false
   const { entries, loaded, error, refresh } = useHistory(bridge, canRead, state?.history_revision)
-  const message = error || state?.connection_error || state?.history_error
+  const message = pauseError || error || state?.connection_error || state?.history_error
+
+  async function togglePause() {
+    if (!state || changing) return
+    setChanging(true)
+    setPauseError('')
+    try {
+      await bridge.setPaused(!state.paused)
+      await bridge.getState()
+    } catch {
+      setPauseError(state.paused ? 'Couldn’t resume. Check the microphone in Recording.' : 'Couldn’t pause. Finish recording and try again.')
+    } finally { setChanging(false) }
+  }
 
   useEffect(() => {
     let unlisten: (() => void) | undefined
@@ -69,10 +83,13 @@ export function QuickHistoryPopoverSurface() {
       <QuickHistoryPanel
         entries={entries}
         placement={placement}
+        paused={state?.paused}
+        pauseDisabled={!canRead || changing || state?.loading || state?.recording || state?.transcribing}
         actions={{
           Settings: () => void openRoute('settings'),
           History: () => void openRoute('history'),
           Tray: hideToTray,
+          Pause: togglePause,
           Close: closePopover,
         }}
       >
