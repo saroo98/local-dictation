@@ -44,6 +44,50 @@ class StarterTests(unittest.TestCase):
             self.assertEqual(app.transcribe_audio(audio), "Hello.")
         model.decode.assert_called_once()
 
+    def test_empty_starter_decode_recovers_late_speech_above_and_below_rms_floor(self):
+        # Match a 17.21-second recording, including a word after the first 15s.
+        spans = [{"start": 120000, "end": 147200}, {"start": 248000, "end": 272000}]
+        for rms in (0.002984, 0.01):
+            with self.subTest(rms=rms):
+                audio = np.zeros(275392, dtype=np.float32)
+                audio[121000:142000] = 1
+                audio[250000:267000] = -0.5
+                audio *= rms / np.sqrt(np.mean(audio**2))
+                model = StarterEnglish.__new__(StarterEnglish)
+                model.decode = Mock(side_effect=["", "Call me tomorrow."])
+                with (patch.object(app, "model", model), patch.object(app, "log") as log,
+                      patch("faster_whisper.vad.get_speech_timestamps", return_value=spans) as detect):
+                    self.assertEqual(app.transcribe_audio(audio), "Call me tomorrow.")
+                    self.assertEqual(model.decode.call_count, 2)
+                    full = model.decode.call_args_list[0].args[0]
+                    self.assertEqual(detect.call_args.args[0].size, len(audio))
+                    leveled = even_out_levels(full)
+                    np.testing.assert_array_equal(model.decode.call_args.args[0],
+                                                  np.r_[leveled[120000:147200], leveled[248000:272000]])
+                    self.assertIn("recovered=True", log.call_args.args[0])
+                    self.assertNotIn("Call me", str(log.call_args_list))
+
+    def test_single_phrase_retains_its_original_gain_on_retry(self):
+        model = StarterEnglish.__new__(StarterEnglish)
+        model.decode = Mock(side_effect=["", "Recovered."])
+        audio = np.full(16000, 0.05, dtype=np.float32)
+        with (patch("starter.even_out_levels", return_value=audio * 2) as balance,
+              patch("faster_whisper.vad.get_speech_timestamps", return_value=[{"start": 2000, "end": 14000}]) as detect):
+            self.assertEqual(model.transcribe(audio, app.prepare_speech), "Recovered.")
+            self.assertIs(detect.call_args.args[0], balance.return_value)
+            np.testing.assert_array_equal(model.decode.call_args.args[0], audio[2000:14000])
+
+    def test_retry_only_on_empty_decode_with_a_shorter_detected_span(self):
+        audio = np.full(16000, 0.05, dtype=np.float32)
+        model = StarterEnglish.__new__(StarterEnglish)
+        for text, spans, calls in [("OK", [], 1), ("", [], 1), ("", [{"start": 0, "end": 16000}], 1),
+                                   ("", [{"start": 1000, "end": 15000}], 2)]:
+            model.decode = Mock(return_value=text)
+            with patch("faster_whisper.vad.get_speech_timestamps", return_value=spans) as detect:
+                self.assertEqual(model.transcribe(audio, app.prepare_speech), text)
+                self.assertEqual(model.decode.call_count, calls)
+                self.assertEqual(detect.call_count, 0 if text else 1)
+
     def test_leveling_is_local_to_mixed_volume_and_preserves_the_input(self):
         steady = np.full(16000 * 10, 0.1, dtype="float32")
         self.assertIs(even_out_levels(steady), steady)

@@ -2377,7 +2377,7 @@ def transcribe_audio(audio: np.ndarray) -> str:
 
     current = model
     if isinstance(current, StarterEnglish):
-        return current.transcribe(audio, prepare_speech)
+        return current.transcribe(audio, prepare_speech, log=log)
     audio = prepare_speech(audio)
     if audio is None:
         log("Audio too quiet; ignoring.")

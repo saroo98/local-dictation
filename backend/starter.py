@@ -141,11 +141,33 @@ class StarterEnglish:
                     inputs[key] = value
         raise RuntimeError("Starter English could not finish this section. Try a shorter phrase or another model.")
 
-    def transcribe(self, audio: np.ndarray, prepare_speech) -> str:
+    def transcribe(self, audio: np.ndarray, prepare_speech, *, log=lambda _: None) -> str:
         long_recording = audio.size > 24 * SAMPLE_RATE
         parts = []
         for block in speech_windows(audio):
             samples = prepare_speech(block)
-            if samples is not None:
-                parts.append(self.decode(even_out_levels(samples) if long_recording else samples))
-        return " ".join(part for part in parts if part)
+            if samples is None:
+                log("Starter English: no speech passed the input check.")
+                continue
+            if long_recording:
+                samples = even_out_levels(samples)
+            text = self.decode(samples)
+            if not text:
+                # Moonshine can emit EOS immediately after a long lead-in.
+                # Retry once with all padded voice spans from this bounded block.
+                from faster_whisper.vad import get_speech_timestamps
+
+                # Balance quiet follow-up phrases for detection. Preserve the
+                # original gain when decoding a single isolated utterance.
+                detected = samples if long_recording else even_out_levels(samples)
+                spans = get_speech_timestamps(detected, min_speech_duration_ms=100, min_silence_duration_ms=150)
+                if len(spans) > 1:
+                    samples = detected
+                kept = sum(s["end"] - s["start"] for s in spans)
+                if 0 < kept < samples.size:
+                    text = self.decode(np.concatenate([samples[s["start"]:s["end"]] for s in spans]))
+                log(f"Starter English: empty decode, speech spans={len(spans)}, "
+                    f"kept frames={kept}/{samples.size}, recovered={bool(text)}.")
+            if text:
+                parts.append(text)
+        return " ".join(parts)
