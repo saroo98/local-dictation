@@ -153,6 +153,7 @@ class PasteTarget:
     click_point: Optional[tuple[int, int]] = None
     ready_at: float = 0.0
     identity: Optional[tuple[int, tuple[int, ...]]] = None
+    explicit: bool = False
 
 
 recording = False
@@ -4920,6 +4921,8 @@ def restart_hotkey_listener(raw: str) -> None:
 _UIA_EDIT_CONTROL_TYPE = 50004
 _UIA_TEXT_CONTROL_TYPE = 50020
 _UIA_DOCUMENT_CONTROL_TYPE = 50030
+_UIA_CUSTOM_CONTROL_TYPE = 50025
+_OPAQUE_SURFACES = {_UIA_CUSTOM_CONTROL_TYPE, 50032, 50033}  # Custom, Window, Pane
 NATIVE_WINDOW_MARKER = "LocalDictationNativeWindow"
 
 
@@ -4952,36 +4955,112 @@ def window_is_app_owned(hwnd) -> bool:
     return bool(user32.GetPropW(hwnd, NATIVE_WINDOW_MARKER))
 
 
-def element_is_writable(element, module) -> bool:
-    if not element.CurrentIsEnabled or element.CurrentControlType not in (_UIA_EDIT_CONTROL_TYPE, _UIA_DOCUMENT_CONTROL_TYPE):
+def element_is_writable(element, module) -> Optional[bool]:
+    """None means the provider exposes no writable/read-only distinction."""
+    if not element.CurrentIsEnabled or getattr(element, "CurrentIsPassword", False) == 1:
         return False
+    if element.CurrentControlType in (50032, 50033):
+        return None
+    if element.CurrentControlType not in (_UIA_EDIT_CONTROL_TYPE, _UIA_DOCUMENT_CONTROL_TYPE, _UIA_CUSTOM_CONTROL_TYPE):
+        return False
+    custom = element.CurrentControlType == _UIA_CUSTOM_CONTROL_TYPE
     try:
         pattern = element.GetCurrentPattern(10002).QueryInterface(module.IUIAutomationValuePattern)
-        return not bool(pattern.CurrentIsReadOnly)
-    except Exception:
-        try:
-            pattern = element.GetCurrentPattern(10014).QueryInterface(module.IUIAutomationTextPattern)
-            readonly = pattern.DocumentRange.GetAttributeValue(40015)
-            return isinstance(readonly, (bool, int)) and readonly == 0
-        except Exception:
+        if pattern.CurrentIsReadOnly:
             return False
+        if not custom:
+            return True
+        # Custom sliders can expose a writable Value. Require text semantics too.
+    except Exception:
+        pass
+    try:
+        pattern = element.GetCurrentPattern(10014).QueryInterface(module.IUIAutomationTextPattern)
+        readonly = pattern.DocumentRange.GetAttributeValue(40015)
+        if isinstance(readonly, (bool, int)):
+            return readonly == 0
+    except Exception:
+        pass
+    return None
 
 
-def focused_control_id(click_point, *, require_focus=True):
+class _GUIThreadInfo(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("active", wintypes.HWND), ("focus", wintypes.HWND),
+                ("capture", wintypes.HWND), ("menu", wintypes.HWND),
+                ("move", wintypes.HWND), ("caret", wintypes.HWND), ("rect", wintypes.RECT)]
+
+
+class _CursorInfo(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("handle", wintypes.HANDLE), ("position", wintypes.POINT)]
+
+
+def native_text_target(point, explicit=False):
+    """For owner-drawn controls require a deliberate click inside the focused client."""
+    if point is None:
+        return None
+    user = ctypes.windll.user32
+    root_hwnd = window_at_point(point)
+    if not root_hwnd or root_hwnd != user.GetForegroundWindow():
+        return None
+    info = _GUIThreadInfo(ctypes.sizeof(_GUIThreadInfo))
+    if not user.GetGUIThreadInfo(0, ctypes.byref(info)) or info.active != root_hwnd or not info.focus:
+        return None
+    if info.menu or info.move or info.capture or info.flags & 0x1e:
+        return None
+    if user.WindowFromPoint(wintypes.POINT(*point)) != info.focus:
+        return None
+    focus = wintypes.HWND(info.focus)
+    pos, rect = wintypes.POINT(*point), wintypes.RECT()
+    if not (user.IsWindowEnabled(focus) and user.ScreenToClient(focus, ctypes.byref(pos))
+            and user.GetClientRect(focus, ctypes.byref(rect))
+            and rect.left <= pos.x < rect.right and rect.top <= pos.y < rect.bottom):
+        return None
+    cursor = _CursorInfo(ctypes.sizeof(_CursorInfo))
+    if not user.GetCursorInfo(ctypes.byref(cursor)):
+        return None
+    if max(abs(cursor.position.x - point[0]), abs(cursor.position.y - point[1])) > 6:
+        return None
+    user.LoadCursorW.restype = wintypes.HANDLE
+    ibeam = user.LoadCursorW(None, ctypes.c_void_p(32513))  # IDC_IBEAM
+    caret = info.caret == info.focus and info.rect.bottom > info.rect.top and (
+        info.rect.top - 4 <= pos.y <= info.rect.bottom + 4)
+    if not (caret or (ibeam and cursor.flags == 1 and cursor.handle == ibeam) or explicit):
+        return None
+    return (-1, window_process_id(root_hwnd), info.focus, pos.x, pos.y)
+
+
+def focused_control_id(click_point, *, require_focus=True, explicit=False):
     from comtypes import client
 
-    module = client.GetModule("UIAutomationCore.dll")
-    automation = client.CreateObject(module.CUIAutomation, interface=module.IUIAutomation)
+    try:
+        module = client.GetModule("UIAutomationCore.dll")
+        automation = client.CreateObject(module.CUIAutomation, interface=module.IUIAutomation)
+    except (OSError, ImportError):
+        return native_text_target(click_point, explicit)
     if click_point is not None:
         clicked = automation.ElementFromPoint(module.tagPOINT(*click_point))
         # An editor can expose its text as a child of the writable control.
-        if clicked and clicked.CurrentControlType == _UIA_TEXT_CONTROL_TYPE and clicked.CurrentIsEnabled:
-            clicked = automation.ControlViewWalker.GetParentElement(clicked)
         if not clicked:
+            return native_text_target(click_point, explicit)
+        if clicked.CurrentControlType == _UIA_TEXT_CONTROL_TYPE and clicked.CurrentIsEnabled:
+            clicked = automation.ControlViewWalker.GetParentElement(clicked)
+            if not clicked:
+                return None
+        writable = element_is_writable(clicked, module)
+        if writable is False and not require_focus:
             return None
+        if writable is None:
+            # Some games expose only a single window for their entire scene.
+            # Never let an unlabelled surface override an explicit UIA refusal.
+            focused = automation.GetFocusedElement()
+            if focused and tuple(focused.GetRuntimeId()) != tuple(clicked.GetRuntimeId()):
+                return None
+            native = native_text_target(click_point, explicit and clicked.CurrentControlType in _OPAQUE_SURFACES)
+            return native + tuple(clicked.GetRuntimeId()) if native else None
         if not require_focus:
             # Keyboard focus can still be moving on mouse-up.
-            return tuple(clicked.GetRuntimeId()) if element_is_writable(clicked, module) else None
+            return tuple(clicked.GetRuntimeId())
     element = automation.GetFocusedElement()
     if element is None or not element_is_writable(element, module):
         return None
@@ -4991,9 +5070,9 @@ def focused_control_id(click_point, *, require_focus=True):
     return runtime_id if element.CurrentHasKeyboardFocus else None
 
 
-def focused_editable_target(click_point: Optional[tuple[int, int]] = None, *, require_focus=True):
-    """Return window/control identity only when UI Automation proves writability."""
-    if os.name != "nt" or comtypes is None:
+def focused_editable_target(click_point: Optional[tuple[int, int]] = None, *, require_focus=True, explicit=False):
+    """Pin automatic delivery to an editor, or a clicked, focused native control."""
+    if os.name != "nt":
         return None
 
     try:
@@ -5008,11 +5087,14 @@ def focused_editable_target(click_point: Optional[tuple[int, int]] = None, *, re
         hwnd = window()
         if not hwnd or window_is_app_owned(hwnd):
             return None
-        comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
-        try:
-            runtime_id = focused_control_id(click_point, require_focus=require_focus)
-        finally:
-            comtypes.CoUninitialize()
+        if comtypes is None:
+            runtime_id = native_text_target(click_point, explicit)
+        else:
+            comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+            try:
+                runtime_id = focused_control_id(click_point, require_focus=require_focus, explicit=explicit)
+            finally:
+                comtypes.CoUninitialize()
         if runtime_id and window() == hwnd:
             return hwnd, runtime_id
     except Exception:
@@ -5026,7 +5108,10 @@ def start_target_lookup(request: PasteTarget) -> None:
         with state_lock:
             if shutting_down or request.session_id != current_recording_session_id or request is not paste_after_transcription:
                 return
-        identity = focused_editable_target(request.click_point, require_focus=request.click_point is None)
+        if request.explicit:
+            identity = focused_editable_target(request.click_point, require_focus=False, explicit=True)
+        else:
+            identity = focused_editable_target(request.click_point, require_focus=request.click_point is None)
         with state_lock:
             if shutting_down or request is not paste_after_transcription:
                 return
@@ -5067,12 +5152,13 @@ def copy_transcript_for_paste(text: str) -> int:
     return clipboard_sequence()
 
 
-def paste_target_matches(target, click_point) -> bool:
-    focused = focused_editable_target(click_point)
+def paste_target_matches(target, click_point, request=None) -> bool:
+    options = {"explicit": True} if request and request.explicit else {}
+    focused = focused_editable_target(click_point, **options)
     if focused is None:
         # Allow one more focus transition, never a different control.
         time.sleep(config.PASTE_DELAY_SECONDS)
-        focused = focused_editable_target(click_point)
+        focused = focused_editable_target(click_point, **options)
     return focused == target
 
 
@@ -5124,7 +5210,7 @@ def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
         delay = ready_at - time.monotonic() if ready_at else config.PASTE_DELAY_SECONDS
         if delay > 0:
             time.sleep(delay)
-        if retry_copy and not paste_target_matches(target, click_point):
+        if retry_copy and not paste_target_matches(target, click_point, request):
             return False
         with state_lock:
             if not delivery_is_current(session_id, revision, request):
@@ -5146,13 +5232,13 @@ def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
                     pending_clipboard_sequence = 0
             return False
         # Fast recognition can finish while the stop shortcut is still held.
-        for _ in range(20):
+        for _ in range(75 if request and request.explicit else 20):
             if not paste_keys_held():
                 break
             time.sleep(0.02)
         else:
             return False
-        if not paste_target_matches(target, click_point):
+        if not paste_target_matches(target, click_point, request):
             return False
         if clipboard_sequence() != sequence or paste_keys_held():
             return False
@@ -5312,7 +5398,10 @@ def on_global_mouse_click(x, y, button, pressed) -> None:
         if not (waiting_for_target_click or transcribing or paste_after_transcription):
             return
         ready_at = time.monotonic() + config.PASTE_DELAY_SECONDS
-        request = paste_after_transcription = PasteTarget(session_id, (x, y), ready_at)
+        # Capture the modifier on release, before the asynchronous lookup. The
+        # delivery worker waits for all modifiers to be released before Ctrl+V.
+        explicit = waiting_for_target_click and bool(ctypes.windll.user32.GetAsyncKeyState(0x10) & 0x8000)
+        request = paste_after_transcription = PasteTarget(session_id, (x, y), ready_at, explicit=explicit)
     start_target_lookup(request)
 
 

@@ -47,6 +47,21 @@ class PasteDeliveryTests(unittest.TestCase):
         app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
         self.window_check.assert_not_called()
 
+    def test_shift_click_is_scoped_to_one_pending_paste_and_waits_for_release(self):
+        self.keys.return_value = 0x8000
+        app.pending_clipboard_sequence = 10
+        def release(delay):
+            if delay == 0.02:
+                self.hotkey.assert_not_called()
+                self.keys.return_value = 0
+        self.sleep.side_effect = release
+        app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
+        self.focus.assert_any_call((10, 20), require_focus=False, explicit=True)
+        self.focus.assert_called_with((10, 20), explicit=True)
+        app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
+        self.hotkey.assert_called_once()
+        self.assertFalse(app.waiting_for_target_click)
+
     def test_fast_click_after_bubble_release_is_distinct_from_the_bubble_gesture(self):
         app.remember_bubble_left_click()
         with patch.multiple(app, left_button_down=True, drag_moved=False):
@@ -608,6 +623,69 @@ class PasteShortcutTests(unittest.TestCase):
 
 
 class FocusIdentityTests(unittest.TestCase):
+    def test_custom_text_and_non_editor_patterns(self):
+        editor = MagicMock(CurrentIsEnabled=True, CurrentControlType=50025, CurrentIsPassword=False)
+        pattern = editor.GetCurrentPattern.return_value.QueryInterface.return_value
+        pattern.CurrentIsReadOnly = False
+        pattern.DocumentRange.GetAttributeValue.return_value = False
+        self.assertTrue(app.element_is_writable(editor, MagicMock()))
+        pattern.CurrentIsReadOnly = True
+        self.assertIs(app.element_is_writable(editor, MagicMock()), False)
+        pattern.CurrentIsReadOnly = False
+        editor.CurrentIsPassword = True
+        self.assertIs(app.element_is_writable(editor, MagicMock()), False)
+        editor.CurrentIsPassword = False
+        editor.CurrentControlType = 50000
+        self.assertIs(app.element_is_writable(editor, MagicMock()), False)
+
+    def test_focused_game_surface_can_use_native_caret_cursor_or_explicit_click(self):
+        surface = MagicMock(CurrentIsEnabled=True, CurrentControlType=50032, CurrentIsPassword=False)
+        surface.GetRuntimeId.return_value = (42,)
+        user = MagicMock()
+        user.WindowFromPoint.return_value = user.GetAncestor.return_value = user.GetForegroundWindow.return_value = 9
+        user.LoadCursorW.return_value = 100
+        def gui(_thread, ptr):
+            info = ptr._obj
+            info.focus = info.active = 9
+            info.caret = caret
+            info.rect.top, info.rect.bottom = 15, 30
+            return True
+        def cursor_info(ptr):
+            info = ptr._obj
+            info.handle, info.flags = cursor, 1
+            info.position.x, info.position.y = pointer
+            return True
+        def client_rect(_hwnd, ptr):
+            ptr._obj.right, ptr._obj.bottom = 1920, 1080
+            return True
+        user.GetGUIThreadInfo.side_effect = gui
+        user.GetCursorInfo.side_effect = cursor_info
+        user.GetClientRect.side_effect = client_rect
+        point = pointer = (10, 20)
+        caret, cursor = None, 100
+        with (patch.object(app.ctypes.windll, 'user32', user),
+              patch.object(app, 'window_process_id', return_value=22),
+              patch('comtypes.client.GetModule'), patch('comtypes.client.CreateObject') as create):
+            automation = create.return_value
+            automation.ElementFromPoint.return_value = automation.GetFocusedElement.return_value = surface
+            self.assertIsNone(app.focused_control_id(None))
+            target = app.focused_control_id(point, require_focus=False)
+            self.assertEqual(target, (-1, 22, 9, 10, 20, 42))
+            self.assertEqual(app.focused_control_id(point), target)
+            cursor = 101
+            self.assertIsNone(app.focused_control_id(point))
+            self.assertEqual(app.focused_control_id(point, explicit=True), target)
+            caret = 9
+            self.assertEqual(app.focused_control_id(point), target)
+            pointer = (210, 20)
+            self.assertIsNone(app.focused_control_id(point, explicit=True))
+            pointer = point
+            user.GetForegroundWindow.return_value = 11
+            self.assertIsNone(app.focused_control_id(point, explicit=True))
+            user.GetForegroundWindow.return_value = 9
+            surface.CurrentIsEnabled = False
+            self.assertIsNone(app.focused_control_id(point, require_focus=False, explicit=True))
+
     def test_click_captures_the_destination_before_windows_finishes_activation(self):
         with (
             patch.object(app, "window_is_app_owned", side_effect=lambda window: window == 7),

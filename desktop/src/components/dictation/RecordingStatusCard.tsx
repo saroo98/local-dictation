@@ -10,6 +10,7 @@ export function RecordingStatusCard({ state, mock = false }: { state: AppState |
   if (!state) title = 'Checking recording state'
   else if (state.connected === false) title = 'Disconnected'
   else if (state.loading) title = 'Loading resources'
+  else if (status === 'paste-ready') description = 'Click a text field to paste. In game chat, try Shift+click and release Shift.'
   else if (status === 'idle' && state.speech_unrecognized) {
     title = 'Speech detected, no transcript'
     description = 'Try another phrase or a different model. Nothing was copied.'
