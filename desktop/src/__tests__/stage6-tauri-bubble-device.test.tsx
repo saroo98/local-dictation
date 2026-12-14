@@ -164,6 +164,14 @@ describe('stage 6 device and Tauri surfaces', () => {
     expect(screen.getByText('Fast (464 MB)')).toBeInTheDocument()
   })
 
+  it('keeps the native bubble filled to its window mask while pressing or dragging', async () => {
+    renderWithBridge(<FloatingBubbleSurface />, createBridge())
+    const bubble = await screen.findByRole('button', { name: /toggle recording/i })
+    expect(bubble).toHaveClass('size-full', 'bg-[#6250C8]', 'border-0')
+    expect(bubble.className).not.toMatch(/rounded|scale-|bg-transparent/)
+    expect(bubble.firstElementChild).toHaveClass('motion-safe:group-active:scale-95')
+  })
+
   it('starts recording on left-click and sends one native toggle per right-click across the bubble', async () => {
     const user = userEvent.setup()
     const bridge = createBridge()

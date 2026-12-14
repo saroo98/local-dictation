@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import type { AppState } from '@/bridge/types'
 import { cn } from '@/lib/cn'
 import {
+  isTauriWindowRuntime,
   observeWindowVisibility,
   showMainWindow,
   moveBubbleWindow,
@@ -235,11 +236,16 @@ export function FloatingBubbleSurface() {
         onLostPointerCapture={endDrag}
         onClick={handleClick}
         className={cn(
-          'grid size-full cursor-pointer touch-none place-items-center rounded-full border-0 outline-none select-none hover:brightness-110 focus-visible:inset-ring-2 focus-visible:inset-ring-ring active:brightness-95 motion-safe:transition-[scale,filter] motion-safe:duration-150 motion-safe:active:scale-95',
+          'group grid size-full cursor-pointer touch-none place-items-center border-0 outline-none select-none hover:brightness-110 active:brightness-95 motion-safe:transition-[filter] motion-safe:duration-150',
+          // Windows clips the solid fill. A second curved edge or a shrinking
+          // button would expose the webview backing along the native outline.
+          !isTauriWindowRuntime() && 'rounded-full',
           state?.paused ? 'bg-slate-600 text-white' : iconClasses[status],
         )}
       >
-        {state?.paused ? <Pause className="size-4 fill-current" /> : showResult && !expired && ResultIcon ? <ResultIcon className="h-5 w-5" /> : <StateIcon status={status} />}
+        <span className="grid size-full place-items-center rounded-full group-focus-visible:inset-ring-2 group-focus-visible:inset-ring-ring motion-safe:transition-transform motion-safe:duration-150 motion-safe:group-active:scale-95">
+          {state?.paused ? <Pause className="size-4 fill-current" /> : showResult && !expired && ResultIcon ? <ResultIcon className="h-5 w-5" /> : <StateIcon status={status} />}
+        </span>
       </button>
     </main>
   )

@@ -2101,7 +2101,12 @@ pub fn run() {
                 }
             }
             #[cfg(windows)]
-            if label == BUBBLE_WINDOW_LABEL && matches!(event, WindowEvent::Resized(_)) {
+            if label == BUBBLE_WINDOW_LABEL
+                && matches!(
+                    event,
+                    WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+                )
+            {
                 if let Ok(hwnd) = window.hwnd() {
                     let _ = windows_native::shape_bubble(hwnd.0 as _);
                 }
@@ -2741,6 +2746,8 @@ mod tests {
         }
         assert_eq!(bubble["alwaysOnTop"], true);
         assert_eq!(bubble["focusable"], false);
+        assert_eq!(bubble["transparent"], false);
+        assert_eq!(bubble["backgroundColor"], "#6250C8");
         let popover = windows
             .iter()
             .find(|w| w["label"] == QUICK_POPOVER_WINDOW_LABEL)
@@ -2750,6 +2757,7 @@ mod tests {
         assert_eq!(popover["minWidth"], popover["width"]);
         assert_eq!(popover["minHeight"], popover["height"]);
         assert_eq!(popover["focusable"], false);
+        assert_eq!(popover["transparent"], true);
     }
 
     #[test]

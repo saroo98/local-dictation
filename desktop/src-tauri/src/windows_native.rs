@@ -447,9 +447,9 @@ pub(crate) fn shape_bubble(hwnd: HWND) -> Result<(), String> {
         if GetWindowRect(hwnd, &mut rect) == 0 {
             return Err(last_error("Could not measure bubble"));
         }
-        // SetWindowRgn clips drawing as well as input. A GDI ellipse cuts off
-        // partially covered pixels, especially at the right and bottom. Keep
-        // every pixel touched by the circle and let WebView2 blend its edge.
+        // This is the only circular clip for both paint and input. Sample at
+        // pixel centers so opposite edges match, including at fractional DPI.
+        // The WebView paints solid color all the way through this region.
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
         if width <= 0 || height <= 0 {
@@ -458,10 +458,9 @@ pub(crate) fn shape_bubble(hwnd: HWND) -> Result<(), String> {
         let radius = f64::from(height) / 2.0;
         let mut rows = Vec::with_capacity(height as usize * 4);
         for y in 0..height {
-            // Widest span of the circle within this one-pixel row.
-            let dy = ((f64::from(y) + 0.5 - radius).abs() - 0.5).max(0.0);
+            let dy = f64::from(y) + 0.5 - radius;
             let span = (radius * radius - dy * dy).sqrt() * f64::from(width) / f64::from(height);
-            let left = (f64::from(width) / 2.0 - span).floor() as i32;
+            let left = (f64::from(width) / 2.0 - span).round() as i32;
             let right = width - left;
             rows.extend([
                 POINT { x: left, y },
@@ -564,10 +563,13 @@ mod tests {
             assert!(!hwnd.is_null());
             for (order, pinned, size) in [
                 (HWND_TOPMOST, true, 44),
+                (HWND_NOTOPMOST, false, 53),
                 (HWND_NOTOPMOST, false, 55),
                 (HWND_TOPMOST, true, 66),
                 (HWND_NOTOPMOST, false, 77),
                 (HWND_TOPMOST, true, 88),
+                (HWND_NOTOPMOST, false, 110),
+                (HWND_TOPMOST, true, 132),
             ] {
                 assert_ne!(
                     SetWindowPos(hwnd, order, 0, 0, size, size, SWP_NOACTIVATE),
@@ -577,9 +579,14 @@ mod tests {
                 raise_bubble(hwnd).unwrap();
                 let region = CreateRectRgn(0, 0, 0, 0);
                 assert_ne!(GetWindowRgn(hwnd, region), 0);
-                // Distance from the circle center to the nearest point in each
-                // pixel, in half-pixels so the odd DPI sizes are exact too.
-                let distance = |p: i32| ((2 * p + 1 - size).abs() - 1).max(0);
+                // The old outer fringe exposed white pixels at these locations.
+                if size == 44 {
+                    for (x, y) in [(2, 10), (1, 12), (0, 28)] {
+                        assert_eq!(PtInRegion(region, x, y), 0);
+                    }
+                }
+                // Compare pixel centers in half-pixel units for odd sizes too.
+                let distance = |p: i32| 2 * p + 1 - size;
                 for y in 0..size {
                     for x in 0..size {
                         assert_eq!(
