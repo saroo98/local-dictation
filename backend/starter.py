@@ -37,6 +37,25 @@ def even_out_levels(samples: np.ndarray) -> np.ndarray:
     return np.clip(samples * curve.astype(np.float32), -1, 1)
 
 
+def speech_crops(samples: np.ndarray, spans: list[dict]):
+    """Keep all detected words. Shrink only the silence around them."""
+    previous = samples.size
+    for pad_ms in (400, 150, 80):
+        pad = SAMPLE_RATE * pad_ms // 1000
+        parts = []
+        end = 0
+        for span in spans:
+            # Adjacent margins can overlap. Never feed the same samples twice.
+            start = max(end, span["start"] - pad)
+            end = min(samples.size, span["end"] + pad)
+            if end > start:
+                parts.append(samples[start:end])
+        kept = sum(part.size for part in parts)
+        if 0 < kept < previous:
+            yield pad_ms, parts[0] if len(parts) == 1 else np.concatenate(parts)
+            previous = kept
+
+
 def amd_adapter():
     """DirectML device IDs use DXGI EnumAdapters order, including integrated graphics."""
     from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
@@ -141,7 +160,7 @@ class StarterEnglish:
                     inputs[key] = value
         raise RuntimeError("Starter English could not finish this section. Try a shorter phrase or another model.")
 
-    def transcribe(self, audio: np.ndarray, prepare_speech, *, log=lambda _: None) -> str:
+    def transcribe(self, audio: np.ndarray, prepare_speech, *, log=lambda _: None, diagnostics=None) -> str:
         long_recording = audio.size > 24 * SAMPLE_RATE
         parts = []
         for block in speech_windows(audio):
@@ -153,21 +172,27 @@ class StarterEnglish:
                 samples = even_out_levels(samples)
             text = self.decode(samples)
             if not text:
-                # Moonshine can emit EOS immediately after a long lead-in.
-                # Retry once with all padded voice spans from this bounded block.
+                # Moonshine can emit EOS when even 400 ms of context
+                # outweighs a short utterance. Detect once, then trim in stages.
                 from faster_whisper.vad import get_speech_timestamps
 
                 # Balance quiet follow-up phrases for detection. Preserve the
                 # original gain when decoding a single isolated utterance.
                 detected = samples if long_recording else even_out_levels(samples)
-                spans = get_speech_timestamps(detected, min_speech_duration_ms=100, min_silence_duration_ms=150)
+                spans = get_speech_timestamps(detected, min_speech_duration_ms=100,
+                                              min_silence_duration_ms=150, speech_pad_ms=0)
                 if len(spans) > 1:
                     samples = detected
-                kept = sum(s["end"] - s["start"] for s in spans)
-                if 0 < kept < samples.size:
-                    text = self.decode(np.concatenate([samples[s["start"]:s["end"]] for s in spans]))
+                if spans and diagnostics is not None:
+                    diagnostics["speech_detected"] = True
+                kept, pad_ms = samples.size if spans else 0, None
+                for pad_ms, cropped in speech_crops(samples, spans):
+                    kept = cropped.size
+                    text = self.decode(cropped)
+                    if text:
+                        break
                 log(f"Starter English: empty decode, speech spans={len(spans)}, "
-                    f"kept frames={kept}/{samples.size}, recovered={bool(text)}.")
+                    f"kept frames={kept}/{samples.size}, padding_ms={pad_ms}, recovered={bool(text)}.")
             if text:
                 parts.append(text)
         return " ".join(parts)

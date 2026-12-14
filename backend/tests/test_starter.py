@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 import bubble_dictate as app
-from starter import StarterEnglish, even_out_levels, speech_windows
+from starter import StarterEnglish, even_out_levels, speech_crops, speech_windows
 
 
 class StarterTests(unittest.TestCase):
@@ -46,7 +46,7 @@ class StarterTests(unittest.TestCase):
 
     def test_empty_starter_decode_recovers_late_speech_above_and_below_rms_floor(self):
         # Match a 17.21-second recording, including a word after the first 15s.
-        spans = [{"start": 120000, "end": 147200}, {"start": 248000, "end": 272000}]
+        spans = [{"start": 126400, "end": 140800}, {"start": 254400, "end": 265600}]
         for rms in (0.002984, 0.01):
             with self.subTest(rms=rms):
                 audio = np.zeros(275392, dtype=np.float32)
@@ -70,18 +70,48 @@ class StarterTests(unittest.TestCase):
     def test_single_phrase_retains_its_original_gain_on_retry(self):
         model = StarterEnglish.__new__(StarterEnglish)
         model.decode = Mock(side_effect=["", "Recovered."])
-        audio = np.full(16000, 0.05, dtype=np.float32)
+        audio = np.full(32000, 0.05, dtype=np.float32)
         with (patch("starter.even_out_levels", return_value=audio * 2) as balance,
-              patch("faster_whisper.vad.get_speech_timestamps", return_value=[{"start": 2000, "end": 14000}]) as detect):
+              patch("faster_whisper.vad.get_speech_timestamps", return_value=[{"start": 9000, "end": 22000}]) as detect):
             self.assertEqual(model.transcribe(audio, app.prepare_speech), "Recovered.")
             self.assertIs(detect.call_args.args[0], balance.return_value)
-            np.testing.assert_array_equal(model.decode.call_args.args[0], audio[2000:14000])
+            np.testing.assert_array_equal(model.decode.call_args.args[0], audio[2600:28400])
 
-    def test_retry_only_on_empty_decode_with_a_shorter_detected_span(self):
+    def test_short_phrase_retries_only_after_empty_results_and_detects_once(self):
+        model = StarterEnglish.__new__(StarterEnglish)
+        audio = np.full(46240, 0.00472, dtype=np.float32)
+        spans = [{"start": 15872, "end": 30208}]
+        for answers, lengths in [
+            (["OK"], [46240]),
+            (["", "OK"], [46240, 27136]),
+            (["", "", "OK"], [46240, 27136, 19136]),
+            (["", "", "", "OK"], [46240, 27136, 19136, 16896]),
+        ]:
+            model.decode = Mock(side_effect=answers)
+            with patch("faster_whisper.vad.get_speech_timestamps", return_value=spans) as detect:
+                self.assertEqual(model.transcribe(audio, app.prepare_speech), "OK")
+                self.assertEqual([len(c.args[0]) for c in model.decode.call_args_list], lengths)
+                if len(answers) > 1:
+                    detect.assert_called_once()
+                    self.assertEqual(detect.call_args.kwargs["speech_pad_ms"], 0)
+                else:
+                    detect.assert_not_called()
+
+    def test_overlapping_context_never_repeats_words_or_retries_identical_audio(self):
+        audio = np.arange(32000, dtype=np.float32)
+        spans = [{"start": 3000, "end": 13000}, {"start": 16000, "end": 30000}]
+        # The large margin covers the full recording. Smaller margins overlap or leave a gap.
+        crops = list(speech_crops(audio, spans))
+        self.assertEqual([pad for pad, _ in crops], [150, 80])
+        np.testing.assert_array_equal(crops[0][1], audio[600:32000])
+        np.testing.assert_array_equal(crops[1][1], np.r_[audio[1720:14280], audio[14720:31280]])
+
+    def test_unchanged_audio_is_never_decoded_twice(self):
         audio = np.full(16000, 0.05, dtype=np.float32)
         model = StarterEnglish.__new__(StarterEnglish)
         for text, spans, calls in [("OK", [], 1), ("", [], 1), ("", [{"start": 0, "end": 16000}], 1),
-                                   ("", [{"start": 1000, "end": 15000}], 2)]:
+                                   ("", [{"start": 1000, "end": 15000}], 1),
+                                   ("", [{"start": 2000, "end": 14000}], 2)]:
             model.decode = Mock(return_value=text)
             with patch("faster_whisper.vad.get_speech_timestamps", return_value=spans) as detect:
                 self.assertEqual(model.transcribe(audio, app.prepare_speech), text)
@@ -163,6 +193,16 @@ class OfflineFileTests(unittest.TestCase):
         self.decode.return_value = ""
         with self.assertRaisesRegex(ValueError, "No speech"):
             app.transcribe_wav(self.source)
+        self.assertFalse(self.output.exists())
+
+    def test_detected_but_unrecognized_file_reports_the_decoder_outcome(self):
+        self.write_wave()
+        model = StarterEnglish.__new__(StarterEnglish)
+        model.decode = Mock(return_value="")
+        self.load.return_value = model
+        with patch("faster_whisper.vad.get_speech_timestamps", return_value=[{"start": 4000, "end": 12000}]):
+            with self.assertRaisesRegex(ValueError, "Speech detected, but no transcript"):
+                app.transcribe_wav(self.source)
         self.assertFalse(self.output.exists())
 
     def test_model_staging_is_offline_by_default_and_rejects_unverified_payloads(self):

@@ -158,6 +158,7 @@ class PasteTarget:
 recording = False
 transcribing = False
 no_speech = False
+speech_unrecognized = False
 waiting_for_target_click = False
 paste_after_transcription: Optional[PasteTarget] = None
 pending_clipboard_sequence: Optional[int] = None
@@ -1324,6 +1325,7 @@ def control_state_data(*, include_transcript: bool = True, after_revision: int |
         is_transcribing = transcribing
         is_waiting = waiting_for_target_click
         last_was_empty = no_speech
+        unrecognized = speech_unrecognized
         transcript = latest_transcript if include_transcript else None
         is_loading = loading
         ready = is_recording or (not is_loading and model_ready() and microphone_active())
@@ -1339,6 +1341,7 @@ def control_state_data(*, include_transcript: bool = True, after_revision: int |
         "transcribing": is_transcribing,
         "waiting_for_target_click": is_waiting,
         "no_speech": last_was_empty,
+        "speech_unrecognized": unrecognized,
         "status": "error" if error and not (is_recording or is_transcribing or is_waiting) else control_state_status(
             is_recording=is_recording,
             is_transcribing=is_transcribing,
@@ -1556,6 +1559,7 @@ def control_schedule_recording_action(command: str) -> dict:
 
 def control_clear_history() -> List[dict]:
     global history_revision, history_write_error, latest_transcript, waiting_for_target_click, no_speech
+    global speech_unrecognized
     global current_recording_session_id, operation_error, pending_clipboard_sequence
     global paste_after_transcription, pending_clipboard_retry
     history_path = config.TRANSCRIPT_HISTORY_FILE
@@ -1566,6 +1570,7 @@ def control_clear_history() -> List[dict]:
             history_write_error = ""
             latest_transcript = None
             no_speech = False
+            speech_unrecognized = False
             waiting_for_target_click = False
             paste_after_transcription = None
             pending_clipboard_sequence = None
@@ -2409,7 +2414,7 @@ def prepare_speech(audio: np.ndarray) -> Optional[np.ndarray]:
     return None
 
 
-def transcribe_audio(audio: np.ndarray) -> str:
+def transcribe_audio(audio: np.ndarray, *, diagnostics=None) -> str:
     global model, active_device
     if model is None:
         raise RuntimeError("Model is not loaded.")
@@ -2428,7 +2433,7 @@ def transcribe_audio(audio: np.ndarray) -> str:
 
     current = model
     if isinstance(current, StarterEnglish):
-        return current.transcribe(audio, prepare_speech, log=log)
+        return current.transcribe(audio, prepare_speech, log=log, diagnostics=diagnostics)
     audio = prepare_speech(audio)
     if audio is None:
         log("Audio too quiet; ignoring.")
@@ -2525,6 +2530,7 @@ def decode_transcript(loaded_model: WhisperModel, audio: np.ndarray) -> str:
 
 def start_recording(source: str = "unknown") -> bool:
     global recording, audio_chunks, waiting_for_target_click, no_speech
+    global speech_unrecognized
     global paste_after_transcription, pending_clipboard_sequence, pending_clipboard_retry
     global recording_session_counter, current_recording_session_id
     global recording_started_monotonic, recording_callback_chunks
@@ -2550,6 +2556,7 @@ def start_recording(source: str = "unknown") -> bool:
         audio_chunks = []
         operation_error = ""
         no_speech = False
+        speech_unrecognized = False
         waiting_for_target_click = False
         paste_after_transcription = None
         pending_clipboard_sequence = None
@@ -2619,6 +2626,7 @@ def stop_recording(reason: str = "unknown") -> None:
 
 def process_recording(chunks: List[np.ndarray], session_id: int, *, allow_paste: bool = True) -> None:
     global transcribing, latest_transcript, waiting_for_target_click, no_speech
+    global speech_unrecognized
     global paste_after_transcription, operation_error, history_write_error, pending_clipboard_sequence
     global pending_clipboard_retry
     initial = None
@@ -2630,11 +2638,12 @@ def process_recording(chunks: List[np.ndarray], session_id: int, *, allow_paste:
             initial = paste_after_transcription = PasteTarget(session_id)
     if initial and config.AUTO_PASTE_WHEN_EDITABLE:
         start_target_lookup(initial)
+    diagnostics = {}
     try:
         if chunks:
             audio = np.concatenate(chunks, axis=0)
             chunks.clear()
-            text = transcribe_audio(audio)
+            text = transcribe_audio(audio, diagnostics=diagnostics)
             del audio
         else:
             text = ''
@@ -2664,6 +2673,7 @@ def process_recording(chunks: List[np.ndarray], session_id: int, *, allow_paste:
                 return
             transcribing = False
             no_speech = not text
+            speech_unrecognized = not text and diagnostics.get("speech_detected", False)
             if not text or not allow_paste:
                 paste_after_transcription = None
             waiting_for_target_click = False
@@ -5817,8 +5827,11 @@ def transcribe_wav(source: Path) -> Path:
     audio = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768
     del data
     model = load_model()
-    text = transcribe_audio(audio)
+    diagnostics = {}
+    text = transcribe_audio(audio, diagnostics=diagnostics)
     if not text:
+        if diagnostics.get("speech_detected"):
+            raise ValueError("Speech detected, but no transcript could be produced.")
         raise ValueError("No speech detected.")
     if config.ENABLE_TEXT_CLEANUP:
         text = clean_transcript_text(text, language=effective_language(),
