@@ -63,6 +63,7 @@ export interface AppState {
   speech_unrecognized?: boolean
   status: AppStatus
   latestTranscript: string
+  latestTranscriptAt?: string | null
   activeModel: string
   activeLanguage: string
   loading?: boolean
@@ -108,7 +109,7 @@ export interface Bridge {
   saveSettings(patch: Partial<Settings>, options?: { recover?: boolean }): Promise<Settings>
   pickExportFolder(): Promise<string | null>
   getHistory(): Promise<HistoryEntry[]>
-  clearHistory(): Promise<void>
+  clearHistory(expectedRevision?: number): Promise<void>
   exportHistory(format: 'txt' | 'md'): Promise<string>
   getModels(order: ModelOrder): Promise<ModelInfo[]>
   listMicrophones?(refresh?: boolean): Promise<Microphone[]>

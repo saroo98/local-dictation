@@ -166,6 +166,7 @@ pending_clipboard_retry = False
 
 audio_chunks: List[np.ndarray] = []
 latest_transcript: Optional[str] = None
+latest_transcript_at: Optional[str] = None
 
 state_lock = threading.Lock()
 state_changed = threading.Condition()
@@ -1327,6 +1328,7 @@ def control_state_data(*, include_transcript: bool = True, after_revision: int |
         last_was_empty = no_speech
         unrecognized = speech_unrecognized
         transcript = latest_transcript if include_transcript else None
+        transcript_at = latest_transcript_at if transcript else None
         is_loading = loading
         ready = is_recording or (not is_loading and model_ready() and microphone_active())
         error = " ".join(filter(None, (operation_error, history_write_error)))
@@ -1348,6 +1350,7 @@ def control_state_data(*, include_transcript: bool = True, after_revision: int |
             is_waiting=is_waiting,
         ),
         "latestTranscript": transcript or "",
+        "latestTranscriptAt": transcript_at,
         "loading": is_loading,
         "error": error,
         "recording_ready": ready,
@@ -1557,18 +1560,22 @@ def control_schedule_recording_action(command: str) -> dict:
         return {"accepted": True, "state": control_state_data()}
 
 
-def control_clear_history() -> List[dict]:
+def control_clear_history(expected_revision: int | None = None) -> List[dict]:
+    global latest_transcript_at
     global history_revision, history_write_error, latest_transcript, waiting_for_target_click, no_speech
     global speech_unrecognized
     global current_recording_session_id, operation_error, pending_clipboard_sequence
     global paste_after_transcription, pending_clipboard_retry
     history_path = config.TRANSCRIPT_HISTORY_FILE
     with history_lock:
+        if expected_revision is not None and expected_revision != history_revision:
+            raise ValueError("History changed. Review the latest transcripts before clearing.")
         persistence.atomic_write_json(history_path, [], recover=True)
         with state_lock:
             history_revision += 1
             history_write_error = ""
             latest_transcript = None
+            latest_transcript_at = None
             no_speech = False
             speech_unrecognized = False
             waiting_for_target_click = False
@@ -1789,8 +1796,8 @@ class BubbleControlActions:
     def recording_action(self, command: str):
         return control_schedule_recording_action(command)
 
-    def clear_history(self):
-        return control_clear_history()
+    def clear_history(self, expected_revision=None):
+        return control_clear_history(expected_revision)
 
     def export_history(self, args: dict):
         return control_export_history(args)
@@ -2625,7 +2632,7 @@ def stop_recording(reason: str = "unknown") -> None:
 
 
 def process_recording(chunks: List[np.ndarray], session_id: int, *, allow_paste: bool = True) -> None:
-    global transcribing, latest_transcript, waiting_for_target_click, no_speech
+    global transcribing, latest_transcript, latest_transcript_at, waiting_for_target_click, no_speech
     global speech_unrecognized
     global paste_after_transcription, operation_error, history_write_error, pending_clipboard_sequence
     global pending_clipboard_retry
@@ -2679,6 +2686,7 @@ def process_recording(chunks: List[np.ndarray], session_id: int, *, allow_paste:
             waiting_for_target_click = False
             if text:
                 latest_transcript = text
+                latest_transcript_at = datetime.now().isoformat(timespec="seconds")
         if text and config.SAVE_TRANSCRIPT_HISTORY:
             try:
                 add_transcript_to_history(text)

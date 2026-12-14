@@ -48,7 +48,7 @@ class ControlActions(Protocol):
     def recording_action(self, command: str) -> object:
         ...
 
-    def clear_history(self) -> object:
+    def clear_history(self, expected_revision: int | None = None) -> object:
         ...
 
     def export_history(self, args: dict) -> object:
@@ -123,6 +123,11 @@ class ControlCommandRouter:
             "shutdown-owned-backend": self.actions.shutdown_owned_backend,
         }
 
+        if command == "clear-history" and "expected_revision" in args:
+            expected = args["expected_revision"]
+            if type(expected) is not int or expected < 0:
+                return self._json_error("Invalid history revision.")
+            return self._run(command, lambda: self.actions.clear_history(expected))
         if command == "list-microphones":
             refresh = args.get("refresh", False)
             if type(refresh) is not bool:
