@@ -1,5 +1,37 @@
 # Implementation verification
 
+## Windows 0.5.9
+
+Verified on 14 December 2026. This summary omits screenshots, machine paths,
+process identifiers, account details, settings and transcript contents.
+
+- **Blocked bubble.** The affected 44 × 44 window contained two WebView2
+  renderers. The extra 16 × 16 renderer matched a white rectangle 14 pixels
+  from the left and 3 pixels from the top of the circle. The dictation
+  service was paused and responsive.
+- **Reproduction.** A hidden 44 × 44 host used the bundled WebView2 runtime
+  and a browser build with a simulated paused state. Pause alone produced
+  one renderer. Calling `window.print()` in the old build blocked the script
+  and added the second renderer at precisely (14, 3). Opening browser
+  print preview directly in a separate diagnostic produced the same result.
+  The original input that opened the preview is unknown.
+- **Prevention.** Native settings read back as disabled for browser shortcuts
+  and default context menus. In the updated document, synthetic Ctrl+P and
+  context-menu events were cancelled, `window.print()` returned immediately
+  and only the 44 × 44 renderer remained. No desktop keystrokes were sent.
+  Component tests cover both popup surfaces, including ordinary Ctrl+C and
+  the paused bubble's left and right click actions.
+- **Regression checks.** 634 tests passed across Python (388), the frontend
+  (208) and Rust (38). The built browser mock passed 24 render checks from
+  44 to 132 pixels. The 44-pixel edge retained 16 alpha levels.
+- **Packaged verification.** All 1,164 CPU files and 1,427 NVIDIA files
+  matched their build inputs. Each extracted backend passed seven checks
+  using prerecorded audio. The local NVIDIA upgrade from 0.5.8 used
+  `LOCAL_DICTATION_START_PAUSED=1` for the relaunch. The service stayed
+  paused and idle, settings and history hashes matched, and the installed
+  bubble had only one 44 × 44 renderer. This check used read-only native
+  diagnostics. It did not exercise live recording or physical clicks.
+
 ## Windows 0.5.8
 
 Verified on 14 December 2026. This summary omits account names, machine
