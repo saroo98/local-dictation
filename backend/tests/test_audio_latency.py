@@ -25,6 +25,19 @@ class AudioLatencyTests(unittest.TestCase):
         ))
         self.log = self.enterContext(patch.object(app, 'log'))
 
+    def test_starting_paused_warms_model_without_acquiring_input(self):
+        with (patch.multiple(app, dictation_paused=True, model=None, audio_stream=None),
+              patch.object(app.settings, "model_is_available_locally", return_value=False),
+              patch.object(app, "load_model", return_value=object()) as load,
+              patch.object(app, "_open_microphone") as open_input,
+              patch.object(app, "notify_state_changed")):
+            app.initialize_resources()
+            load.assert_called_once()
+            open_input.assert_not_called()
+            self.assertTrue(app.dictation_paused)
+            self.assertIsNone(app.audio_stream)
+            self.assertFalse(app.loading)
+
     def test_pause_releases_inputs_cancels_paste_and_resumes_warm(self):
         self.enterContext(patch.multiple(
             app, dictation_paused=False, current_recording_session_id=7,
