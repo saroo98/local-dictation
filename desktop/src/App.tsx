@@ -21,6 +21,27 @@ export default function App() {
 
   useLayoutEffect(() => {
     document.documentElement.dataset.surface = surface
+    if (surface === 'main') return
+
+    // WebView2 settings can take effect on the next navigation. Protect the
+    // initial document too, including clicks outside the popover panel.
+    const print = window.print
+    function preventPrint(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && (event.code === 'KeyP' || event.key.toLowerCase() === 'p')) {
+        event.preventDefault()
+      }
+    }
+    function preventBrowserMenu(event: MouseEvent) {
+      event.preventDefault() // Keep propagation to Quick History.
+    }
+    window.print = () => {}
+    window.addEventListener('keydown', preventPrint, true)
+    window.addEventListener('contextmenu', preventBrowserMenu, true)
+    return () => {
+      window.print = print
+      window.removeEventListener('keydown', preventPrint, true)
+      window.removeEventListener('contextmenu', preventBrowserMenu, true)
+    }
   }, [surface])
 
   return (

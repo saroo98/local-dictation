@@ -510,6 +510,23 @@ pub(crate) fn raise_bubble(hwnd: HWND) -> Result<(), String> {
     Ok(())
 }
 
+/// Browser print preview is modal. On the 44px bubble even its close button
+/// is outside the viewport. Keep native browser commands out of both popups.
+pub(crate) fn configure_utility_webview(
+    controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
+) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+    use windows_core::Interface;
+
+    unsafe {
+        let settings = controller.CoreWebView2()?.Settings()?;
+        settings.SetAreDefaultContextMenusEnabled(false)?;
+        settings
+            .cast::<ICoreWebView2Settings3>()?
+            .SetAreBrowserAcceleratorKeysEnabled(false)
+    }
+}
+
 /// Called on Tauri's UI thread, after the WebView is created and before show.
 pub(crate) fn guard_utility_window(hwnd: HWND, bubble: HWND) -> Result<(), String> {
     mark_app_window(hwnd)?;
