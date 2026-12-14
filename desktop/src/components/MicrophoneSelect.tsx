@@ -75,21 +75,22 @@ function useLevels(bridge: Bridge, enabled: boolean, all: boolean, active: strin
   return enabled && sample?.active === active ? sample.levels : {}
 }
 
-function MicrophoneLabel({ label, level, staged }: { label: string; level?: number | null; staged?: boolean }) {
+function MicrophoneLabel({ label, level, staged, compact }: { label: string; compact?: boolean; level?: number | null; staged?: boolean }) {
   const percent = Math.round((level ?? 0) * 100 / segments.length)
   const status = staged ? 'Save changes to monitor this microphone' : level == null ? 'Level unavailable' : `${percent}%`
   return (
     <span className="flex min-w-0 items-center gap-2">
       <span role="meter" aria-label={`Input level for ${label}`} aria-valuemin={0} aria-valuemax={100}
-        aria-valuenow={percent} aria-valuetext={status} aria-live="off" title={status} className="flex h-2.5 w-8 shrink-0 gap-px">
-        {segments.map((n) => (
+        aria-valuenow={percent} aria-valuetext={status} aria-live="off" title={status} className="flex h-3.5 w-9 shrink-0 items-stretch gap-px rounded-[3px] bg-(--meter-track) p-0.5">
+        {level == null ? <span aria-hidden="true" className="m-auto h-0.5 w-3 rounded-full bg-white" /> : null}
+        {level != null && segments.map((n) => (
           <span key={n} className={`flex-1 rounded-[1px] motion-safe:transition-colors motion-safe:duration-75 ${
-            n > (level ?? 0) ? 'bg-foreground/20' : n === 8 ? 'bg-red-600 dark:bg-red-400'
-              : n >= 6 ? 'bg-amber-600 dark:bg-amber-400' : 'bg-emerald-600 dark:bg-emerald-400'
+            n > (level ?? 0) ? 'bg-(--meter-empty)' : n === 8 ? 'bg-(--meter-peak)'
+              : n >= 6 ? 'bg-(--meter-high)' : 'bg-(--meter-signal)'
           }`} />
         ))}
       </span>
-      <span className="truncate" title={label}>{label}</span>
+      <span className={compact ? 'truncate' : 'wrap-anywhere whitespace-normal'} title={label}>{compact ? label.replace(/^Microphone \((.+)\)$/i, '$1') : label}</span>
     </span>
   )
 }
@@ -177,7 +178,7 @@ export function MicrophoneSelect({ value, activeValue, onChange, disabled }: Pro
       <div ref={observePicker} className="flex min-w-0 flex-wrap items-center gap-2">
         {immediate && <label className="text-sm font-medium" htmlFor="microphone">Microphone</label>}
         <SimpleSelect
-          id="microphone" ariaLabel="Microphone" className="min-w-32 flex-1 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
+          id="microphone" ariaLabel="Microphone" className="min-w-[min(100%,8rem)] flex-1 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
           value={choice} disabled={busy || current === undefined}
           onOpenChange={setOpen}
           onValueChange={(id) => void change(id === 'default' ? '' : id)}
@@ -185,7 +186,7 @@ export function MicrophoneSelect({ value, activeValue, onChange, disabled }: Pro
             value: id, label: name, disabled: missing && id === choice,
             content: open && bridge.getMicrophoneLevels ? <MicrophoneLabel label={name} level={levels[id]} /> : undefined,
             selectedContent: bridge.getMicrophoneLevels && id === choice ? (
-              <MicrophoneLabel label={name} level={staged ? levels[id] : levels.selected} staged={staged && !all} />
+              <MicrophoneLabel compact label={name} level={staged ? levels[id] : levels.selected} staged={staged && !all} />
             ) : undefined,
           }))}
         />

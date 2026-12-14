@@ -11,7 +11,7 @@ interface AppShellProps {
 
 export function AppShell({ children, navigation }: AppShellProps) {
   return (
-    <div className="ld-shell-grid grid h-full grid-rows-[minmax(0,1fr)]">
+    <div className="ld-shell-grid mx-auto grid h-full max-w-[86.5rem] grid-rows-[minmax(0,1fr)]">
       <Sidebar navigation={navigation} />
       <main className="flex min-w-0 flex-col border-l border-border">
         <TopBar title={navigation.activeRoute.title} />
@@ -19,7 +19,7 @@ export function AppShell({ children, navigation }: AppShellProps) {
           key={navigation.activeRouteId}
           className="min-h-0 flex-1 overflow-y-auto scroll-pb-16 wrap-anywhere"
         >
-          <div className="mx-auto max-w-6xl px-(--page-gutter) py-3 sm:py-4 lg:py-5">{children}</div>
+          <div className="min-w-0 px-(--page-gutter) py-3 sm:py-4 lg:py-5">{children}</div>
         </div>
       </main>
     </div>

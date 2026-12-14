@@ -10,6 +10,8 @@ import type { AppState, BackendStatus, Bridge, Settings } from '@/bridge/types'
 import { FloatingBubbleSurface } from '@/components/dictation/FloatingBubbleSurface'
 import { QuickHistoryPopoverSurface } from '@/components/dictation/QuickHistoryPopoverSurface'
 import { ModelCard } from '@/components/models/ModelCard'
+import { WindowActions } from '@/components/shell/WindowActions'
+import { HelpAboutPage } from '@/pages/HelpAboutPage'
 import { StatusPill } from '@/components/shell/StatusPill'
 import { RecordingPage } from '@/pages/RecordingPage'
 import { SettingsPage } from '@/pages/SettingsPage'
@@ -348,15 +350,31 @@ describe('stage 6 device and Tauri surfaces', () => {
 
   it('can explicitly restore the bubble after hiding to the tray', async () => {
     const user = userEvent.setup()
-    renderWithBridge(<RecordingPage />)
+    renderWithBridge(<WindowActions />)
+    await user.click(screen.getByText('Window'))
     await user.click(screen.getByRole('button', { name: 'Hide to tray' }))
     expect(invokeMock).toHaveBeenCalledWith('app_hide_to_tray')
+    await user.click(screen.getByText('Window'))
     await user.click(screen.getByRole('button', { name: 'Show bubble' }))
     expect(invokeMock).toHaveBeenCalledWith('bubble_restore')
   })
 
+  it('supports non-drag keyboard movement and a safe reset', async () => {
+    const user = userEvent.setup()
+    renderWithBridge(<WindowActions />)
+    await user.click(screen.getByText('Window'))
+    screen.getByRole('button', { name: 'Choose bubble position' }).focus()
+    await user.keyboard('{Shift>}{ArrowRight}{/Shift}{ArrowDown}')
+    await user.click(screen.getByText('Move bubble'))
+    expect(invokeMock).toHaveBeenCalledWith('bubble_place', { x: 100, y: 81 })
+    await user.click(screen.getByText('Window'))
+    await user.click(screen.getByText('Reset'))
+    expect(invokeMock).toHaveBeenCalledWith('bubble_place', { x: null, y: null })
+  })
+
   it('keeps the latest transcript accessible without reading history until preview is requested', async () => {
     const bridge = createBridge({
+      getBackendStatus: async () => ({ ...starting, status: 'ready' }),
       onState: (listener) => {
         listener({ ...idleState, latestTranscript: 'Just dictated.' })
         return () => {}
@@ -366,6 +384,7 @@ describe('stage 6 device and Tauri surfaces', () => {
     expect(await screen.findByText('Just dictated.')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Copy last' })).toBeEnabled()
     expect(bridge.getHistory).not.toHaveBeenCalled()
+    renderWithBackendProvider(<HelpAboutPage />, bridge)
     await userEvent.setup().click(screen.getByText(/Floating bubble and transcript popover preview/))
     expect(await screen.findByText('Recent transcript')).toBeVisible()
     expect(bridge.getHistory).toHaveBeenCalledOnce()

@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import { useBridge } from '@/bridge/bridgeContext'
 import { useHistory } from '@/bridge/useHistory'
 import { useRuntimeState } from '@/bridge/useRuntimeState'
-import { EmptyHistory } from '@/components/history/EmptyHistory'
+import { Modal } from '@/components/ui/Modal'
 import { HistoryList } from '@/components/history/HistoryList'
 import { HistorySearch } from '@/components/history/HistorySearch'
 import { PageHeader } from '@/components/shell/PageHeader'
@@ -14,6 +14,7 @@ export function HistoryPage() {
   const bridge = useBridge()
   const { state, backendReady } = useRuntimeState()
   const [query, setQuery] = useState('')
+  const [confirmation, setConfirmation] = useState<{ count: number; revision?: number; corrupt: boolean } | null>(null)
   const [pending, setPending] = useState(false)
   const actionPending = useRef(false)
   const canRead = backendReady && state !== null && state.connected !== false
@@ -27,11 +28,13 @@ export function HistoryPage() {
   }, [entries, query])
 
   async function clearHistory() {
-    if (actionPending.current) return
+    if (!confirmation || !canRead || actionPending.current) return
     actionPending.current = true
     setPending(true)
+    setConfirmation(null)
     try {
-      await bridge.clearHistory()
+      await bridge.clearHistory(confirmation.revision)
+      setQuery('')
       forgetEntries()
       toast.success('History cleared')
     } catch (error) {
@@ -52,8 +55,8 @@ export function HistoryPage() {
   }
 
   return (
-    <div className="min-w-0 wrap-anywhere">
-      <PageHeader description="Search the last five transcripts. Export and Clear apply to the entire history." />
+    <div className="max-w-[52rem] min-w-0 wrap-anywhere">
+      <PageHeader description="Exports include all saved transcripts." />
       <div className="mb-3 flex flex-wrap items-center gap-2 sm:mb-4">
         <div className="min-w-0 basis-full sm:flex-[1_1_12rem]">
           <HistorySearch value={query} onChange={setQuery} />
@@ -64,8 +67,10 @@ export function HistoryPage() {
         <Button type="button" variant="outline" disabled={!canExport} onClick={() => void exportHistory('md')}>
           Export MD
         </Button>
-        <Button type="button" variant="ghost" disabled={!canRead || pending || (entries.length === 0 && !state?.history_error)} onClick={() => void clearHistory()}>
-          Clear
+        <Button type="button" variant="ghost" className="ml-auto px-2 text-destructive hover:bg-destructive/10 hover:text-destructive"
+          disabled={!canRead || pending || (entries.length === 0 && !state?.history_error)}
+          aria-haspopup="dialog" onClick={() => setConfirmation({ count: entries.length, revision: state?.history_revision, corrupt: Boolean(state?.history_error) })}>
+          Clear all history
         </Button>
       </div>
       {canRead && state.history_error ? <p role="alert" className="mb-4 text-sm text-destructive">
@@ -77,7 +82,24 @@ export function HistoryPage() {
         </div>
       ) : !loaded ? (
         <p className="text-sm text-muted-foreground">Loading history...</p>
-      ) : filtered.length ? <HistoryList entries={filtered} /> : <EmptyHistory />}
+      ) : filtered.length ? <HistoryList entries={filtered} /> : entries.length ? (
+        <div className="space-y-3 py-6 text-center text-sm">
+          <p>No transcripts match your search.</p>
+          <Button variant="outline" onClick={() => setQuery('')}>Reset search</Button>
+        </div>
+      ) : <p className="py-8 text-center text-muted-foreground">No transcripts yet. Your next dictation will appear here.</p>}
+      {confirmation && (
+        <Modal alert title="Clear all history?" onDismiss={() => setConfirmation(null)}
+          description={confirmation.corrupt
+            ? 'Back up the unreadable history file and replace it with an empty history? This also cancels any pending paste.'
+            : `This permanently deletes ${confirmation.count === 1 ? 'the saved transcript' : `all ${confirmation.count} saved transcripts`}, including any hidden by search. Any pending paste will be cancelled.`}>
+          {confirmation.revision !== state?.history_revision && <p role="alert" className="text-sm text-destructive">History changed. Cancel and review the latest transcripts.</p>}
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button data-initial variant="outline" onClick={() => setConfirmation(null)}>Cancel</Button>
+            <Button variant="destructive" disabled={!canRead || pending || confirmation.revision !== state?.history_revision} onClick={() => void clearHistory()}>Confirm clear</Button>
+          </div>
+        </Modal>
+      )}
     </div>
   )
 }

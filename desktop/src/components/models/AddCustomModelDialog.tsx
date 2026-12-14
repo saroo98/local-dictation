@@ -31,7 +31,7 @@ export function AddCustomModelDialog({ onAdd, disabled = false }: { onAdd: (name
   return (
     <div>
       <Button type="button" variant="outline" disabled={disabled || pending} onClick={() => setOpen((next) => !next)} aria-label="Add custom model">
-        <Plus className="h-4 w-4" /> Add custom model
+        <Plus className="h-4 w-4" /> <span className="max-[22rem]:hidden">Add custom model</span><span className="min-[22rem]:hidden">Add model</span>
       </Button>
       {open && (
         <div className="mt-3 rounded-xl border border-border bg-card p-4">

@@ -75,9 +75,11 @@ describe('frontend reliability', () => {
     expect(screen.getByText(/Invalid history JSON/)).toBeInTheDocument()
     await userEvent.setup().click(screen.getByRole('button', { name: /save changes/i }))
     expect(bridge.saveSettings).toHaveBeenCalledExactlyOnceWith({}, { recover: true })
-    const clear = screen.getByRole('button', { name: 'Clear' })
+    const clear = screen.getByRole('button', { name: 'Clear all history' })
     expect(clear).toBeEnabled()
     await userEvent.setup().click(clear)
+    expect(bridge.clearHistory).not.toHaveBeenCalled()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Confirm clear' }))
     expect(bridge.clearHistory).toHaveBeenCalledOnce()
   })
 
@@ -156,7 +158,7 @@ describe('frontend reliability', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1600) })
     expect(screen.getByRole('button', { name: /downloading/i })).toBeDisabled()
     await act(async () => { await vi.advanceTimersByTimeAsync(1600) })
-    expect(screen.getByRole('button', { name: /installed/i })).toBeDisabled()
+    expect(screen.getByText('Installed')).toBeInTheDocument()
   })
 
   it('pauses model download polling while hidden and refreshes immediately on show', async () => {

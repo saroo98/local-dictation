@@ -14,6 +14,8 @@ export type RouteId = 'recording' | 'history' | 'models' | 'settings' | 'exports
 export interface RoutePageProps {
   updates?: ReturnType<typeof useAppUpdates>
   onNavigate?: (route: RouteId) => void
+  onDraftChange?: (draft: 'dirty' | 'saving' | null) => void
+  focusModel?: boolean
 }
 
 export interface AppRoute {

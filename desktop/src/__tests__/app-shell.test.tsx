@@ -13,7 +13,7 @@ describe('app shell', () => {
     for (const name of ['Recording', 'History', 'Models', 'Settings', 'Exports', 'Help/About']) {
       expect(nav.getByRole('button', { name })).toBeInTheDocument()
     }
-    expect(screen.getByText(/Offline speech recognition/i)).toBeInTheDocument()
+    expect(screen.getByText(/Browser preview with simulated data/i)).toBeInTheDocument()
 
     await user.click(nav.getByRole('button', { name: 'Models' }))
     expect(screen.getByRole('heading', { name: 'Models', level: 2 })).toBeInTheDocument()

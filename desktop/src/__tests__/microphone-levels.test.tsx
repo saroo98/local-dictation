@@ -36,6 +36,17 @@ describe('microphone input levels', () => {
     Reflect.deleteProperty(document, 'hidden')
   })
 
+  it('keeps the device identifier visible and preserves the complete name for assistive technology', async () => {
+    const bridge = meterBridge()
+    bridge.listMicrophones = async () => [{ id: 'desk', name: 'Microphone (Studio USB)' }]
+    render(<BridgeContext.Provider value={bridge}><MicrophoneSelect value="desk" activeValue="desk" onChange={vi.fn()} /></BridgeContext.Provider>)
+    await advance()
+    const input = screen.getByRole('combobox', { name: 'Microphone' })
+    expect(input).toHaveTextContent('Studio USB')
+    expect(input).toHaveAttribute('title', 'Microphone (Studio USB)')
+    expect(screen.getByRole('meter')).toHaveAccessibleName('Input level for Microphone (Studio USB)')
+  })
+
   it('separates the active driver from default and named menu inputs and releases on close', async () => {
     const bridge = meterBridge()
     render(<BridgeContext.Provider value={bridge}><MicrophoneSelect /></BridgeContext.Provider>)

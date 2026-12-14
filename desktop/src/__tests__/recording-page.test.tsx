@@ -37,6 +37,9 @@ describe('recording page', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(title)
     expect(screen.getByText(guidance)).toBeInTheDocument()
     expect(screen.getByText('Previous result')).toBeInTheDocument()
+    expect(screen.getByText('Previous transcript')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Copy previous' })).toBeEnabled()
+    expect(screen.queryByText('Copy last')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Start recording' })).toBeEnabled()
   })
 

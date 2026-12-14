@@ -1,4 +1,4 @@
-import { AlertTriangle, Clipboard, Ellipsis, MessageSquareWarning, MicOff, Square } from 'lucide-react'
+import { AlertTriangle, Clipboard, Ellipsis, MessageSquareWarning, AudioLines, Square } from 'lucide-react'
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 
 import { useBridge } from '@/bridge/bridgeContext'
@@ -53,7 +53,15 @@ export function FloatingBubbleSurface() {
   const setPositionReady = useRef<((ready: boolean) => void) | null>(null)
   const canSavePosition = !!state && state.connected !== false && !state.loading && !state.settings_error
   const status = state?.connected === false || state?.loading ? 'transcribing' : state?.status ?? 'idle'
-  const ResultIcon = state?.speech_unrecognized ? MessageSquareWarning : state?.no_speech ? MicOff : null
+  const ResultIcon = state?.speech_unrecognized ? MessageSquareWarning : state?.no_speech ? AudioLines : null
+  const [expired, setExpired] = useState(false)
+  const showResult = status === 'idle' && !!ResultIcon
+  if (!showResult && expired) setExpired(false)
+  useEffect(() => {
+    if (!showResult) return
+    const timer = window.setTimeout(() => setExpired(true), 3500)
+    return () => window.clearTimeout(timer)
+  }, [showResult])
   const recordingDisabled = pending || !state || Boolean(state.loading || state.transcribing) || state.recording_ready === false || state.connected === false
 
   useEffect(() => {
@@ -226,7 +234,7 @@ export function FloatingBubbleSurface() {
           iconClasses[status],
         )}
       >
-        {status === 'idle' && ResultIcon ? <ResultIcon className="h-5 w-5" /> : <StateIcon status={status} />}
+        {showResult && !expired && ResultIcon ? <ResultIcon className="h-5 w-5" /> : <StateIcon status={status} />}
       </button>
     </main>
   )

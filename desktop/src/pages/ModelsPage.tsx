@@ -7,12 +7,12 @@ import type { ModelInfo, ModelOrder } from '@/bridge/types'
 import { AddCustomModelDialog } from '@/components/models/AddCustomModelDialog'
 import { ModelCard } from '@/components/models/ModelCard'
 import { ModelOrderToggle } from '@/components/models/ModelOrderToggle'
-import { PageHeader } from '@/components/shell/PageHeader'
+import type { RoutePageProps } from '@/app/routes'
 import { Button } from '@/components/ui/button'
 import { orderedModels } from '@/lib/models'
 import { observeWindowVisibility } from '@/tauri/windowControls'
 
-export function ModelsPage() {
+export function ModelsPage({ onNavigate }: RoutePageProps = {}) {
   const bridge = useBridge()
   const { state, backendReady } = useRuntimeState()
   const [order, setOrder] = useState<ModelOrder>('Speed')
@@ -101,7 +101,10 @@ export function ModelsPage() {
 
   return (
     <div className="min-w-0 wrap-anywhere">
-      <PageHeader description="Download a model or add your own. Choose which one to use in Settings." />
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+        <p className="text-muted-foreground">Sort models by speed or accuracy.</p>
+        {onNavigate && <Button variant="link" size="sm" className="px-0 text-sm" onClick={() => onNavigate('settings')}>Choose model</Button>}
+      </div>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 sm:mb-4">
         <ModelOrderToggle value={order} onChange={setOrder} />
         {disconnectedFolder && (

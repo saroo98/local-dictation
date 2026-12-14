@@ -164,6 +164,7 @@ describe('stage 3 UI behavior', () => {
 
     renderWithBridge(<SettingsPage />, bridge)
 
+    await user.type(await screen.findByLabelText('Save Location'), 'output')
     await user.click(await screen.findByRole('button', { name: /save changes/i }))
 
     expect((await screen.findAllByText(/Model is not installed locally: Fast/i)).length).toBeGreaterThan(0)

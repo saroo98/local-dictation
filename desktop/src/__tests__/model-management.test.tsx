@@ -1,26 +1,12 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { BridgeContext } from '@/bridge/bridgeContext'
 import { createMockBridge } from '@/bridge/mockBridge'
 import type { Bridge, ModelInfo } from '@/bridge/types'
 import { modelFixtures } from '@/fixtures/models'
 import { ModelsPage } from '@/pages/ModelsPage'
-
-// jsdom has the native dialog element, but lacks its top-layer methods.
-const dialog = HTMLDialogElement.prototype
-const mockDialog = !dialog.showModal
-beforeAll(() => {
-  if (!mockDialog) return
-  dialog.showModal = function () { this.open = true }
-  dialog.close = function () { this.open = false }
-})
-afterAll(() => {
-  if (!mockDialog) return
-  Reflect.deleteProperty(dialog, 'showModal')
-  Reflect.deleteProperty(dialog, 'close')
-})
 
 const fast: ModelInfo = { ...modelFixtures[1], removable: true, amd_available: true, amd_size_text: '190 MB' }
 const starter: ModelInfo = { ...fast, tier: 'Starter English', source_type: 'local', repo_id: '', amd_size_text: undefined }
@@ -101,7 +87,8 @@ describe('model deletion', () => {
 
   it('protects the selected model and hides actions for unsupported models', async () => {
     renderModels({ ...modelFixtures[3], removable: true }, { ...fast, removable: false })
-    expect(await screen.findByRole('button', { name: 'Delete Balanced' })).toBeDisabled()
+    expect(await screen.findByText('In use')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Delete Balanced' })).not.toBeInTheDocument()
     expect(screen.getByText(/another model in Settings/i)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Delete Fast' })).not.toBeInTheDocument()
   })

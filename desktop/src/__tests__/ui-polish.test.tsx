@@ -91,7 +91,7 @@ describe('UI polish fixes', () => {
     expect(idle).not.toHaveClass('text-primary-foreground')
   })
 
-  it('renders installed model status with readable green text and keeps download disabled', () => {
+  it('renders installed model status with readable green text and omits the redundant download action', () => {
     const model = {
       ...modelFixtures[1],
       available: true,
@@ -102,7 +102,7 @@ describe('UI polish fixes', () => {
 
     const installedBadge = screen.getAllByText('Installed')[0]
     expect(installedBadge).toHaveClass('text-emerald-700')
-    expect(screen.getByRole('button', { name: /installed/i })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: /installed|download/i })).not.toBeInTheDocument()
   })
 
   it('shows aligned model sizes in Settings model select without changing model values', async () => {
@@ -131,6 +131,7 @@ describe('UI polish fixes', () => {
     render(<HotkeyInput value="<ctrl>+<alt>+d" onChange={onChange} />)
     const input = screen.getByRole('textbox')
 
+    expect(input).toHaveValue('Ctrl + Alt + D')
     fireEvent.keyDown(input, { key: 'd', code: 'KeyD', ctrlKey: true, altKey: true })
     fireEvent.keyDown(input, { key: 'g', code: 'KeyG', ctrlKey: true, shiftKey: true })
     fireEvent.keyDown(input, { key: 'a', code: 'KeyA' })
