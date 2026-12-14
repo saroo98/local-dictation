@@ -37,8 +37,46 @@ def even_out_levels(samples: np.ndarray) -> np.ndarray:
     return np.clip(samples * curve.astype(np.float32), -1, 1)
 
 
+def amd_adapter():
+    """DirectML device IDs use DXGI EnumAdapters order, including integrated graphics."""
+    from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
+    from ctypes import POINTER, Structure, byref, c_size_t, c_uint, c_wchar, windll
+
+    class Description(Structure):
+        _fields_ = [("name", c_wchar * 128), ("vendor", c_uint), ("ids", c_uint * 3),
+                    ("memory", c_size_t * 3), ("luid", c_uint * 2)]
+
+    class Object(IUnknown):
+        _iid_ = GUID("{AEC22FB8-76F3-4639-9BE0-28EB43A67A2E}")
+        _methods_ = [COMMETHOD([], HRESULT, name) for name in
+                     ("SetPrivateData", "SetPrivateDataInterface", "GetPrivateData", "GetParent")]
+
+    class Adapter(Object):
+        _iid_ = GUID("{2411E7E1-12AC-4CCF-BD14-9798E8534DC0}")
+        _methods_ = [COMMETHOD([], HRESULT, "EnumOutputs"),
+                     COMMETHOD([], HRESULT, "GetDesc", (["out"], POINTER(Description), "desc"))]
+
+    class Factory(Object):
+        _iid_ = GUID("{7B7166EC-21C7-44AE-B21A-C9AE321AE369}")
+        _methods_ = [COMMETHOD([], HRESULT, "EnumAdapters", (["in"], c_uint, "index"),
+                               (["out"], POINTER(POINTER(Adapter)), "adapter"))]
+
+    factory = POINTER(Factory)()
+    if windll.dxgi.CreateDXGIFactory(byref(Factory._iid_), byref(factory)) != 0:
+        raise RuntimeError("Windows could not enumerate graphics adapters.")
+    from _ctypes import COMError
+    for index in range(64):
+        try:
+            adapter = factory.EnumAdapters(index)
+        except COMError:
+            break
+        if adapter.GetDesc().vendor == 0x1002:
+            return index
+    raise RuntimeError("No compatible AMD graphics card found. Choose Auto or CPU.")
+
+
 class StarterEnglish:
-    def __init__(self, folder: Path, threads: int):
+    def __init__(self, folder: Path, threads: int, *, amd=False):
         import onnxruntime as ort
         from tokenizers import Tokenizer
 
@@ -55,7 +93,16 @@ class StarterEnglish:
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED
         options.enable_cpu_mem_arena = False
         providers = ["CPUExecutionProvider"]
+        if amd:
+            if "DmlExecutionProvider" not in ort.get_available_providers():
+                raise RuntimeError("This build lacks DirectML support. Choose Auto or CPU.")
+            options.enable_mem_pattern = False
+            providers.insert(0, ("DmlExecutionProvider", {"device_id": amd_adapter()}))
         self.encoder = ort.InferenceSession(str(folder / "encoder.onnx"), options, providers=providers)
+        if amd and "DmlExecutionProvider" not in self.encoder.get_providers():
+            raise RuntimeError("DirectML could not start. Check your AMD driver or choose CPU.")
+        # Keep small incremental cache updates on the CPU to avoid per-token GPU transfers.
+        providers = ["CPUExecutionProvider"]
         # The merged decoder runs for each token. Cache its small allocations
         # without building a reuse plan across the two dynamic cache branches.
         options.enable_mem_reuse = False

@@ -1,4 +1,4 @@
-"""Optional local whisper.cpp worker for NVIDIA cards on Windows."""
+"""Private whisper.cpp pipe protocol and optional NVIDIA Turbo Q5 pack."""
 
 import codecs
 from contextlib import contextmanager, suppress
@@ -84,6 +84,9 @@ def _close(worker):
 class Turbo:
     """Private pipe to a process that keeps one GPU model resident between utterances."""
 
+    label = "Turbo Q5"
+    start_error = "Turbo Q5 could not start. Check the NVIDIA driver, GPU memory and Visual C++ runtime."
+
     def __init__(self):
         self._start()
 
@@ -91,8 +94,11 @@ class Turbo:
         if not available(launching=True):
             raise ValueError("Restore the Turbo Q5 add-on and CUDA installation or select another model.")
         folder = pack_dir()
+        self._launch(folder, str(cuda_dir()))
+
+    def _launch(self, folder, *args):
         self.worker = subprocess.Popen(
-            [str(folder / "turbo-worker.exe"), str(cuda_dir())], cwd=folder,
+            [str(folder / "turbo-worker.exe"), *args], cwd=folder,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
@@ -100,7 +106,7 @@ class Turbo:
         try:
             with self._deadline(90):
                 if self.worker.stdout.read(4) != b"OKAY":
-                    raise RuntimeError("Turbo Q5 could not start. Check the NVIDIA driver, GPU memory and Visual C++ runtime.")
+                    raise RuntimeError(self.start_error)
         except Exception:
             self.close()
             raise
@@ -128,7 +134,7 @@ class Turbo:
             if not self.alive():
                 # It exited between pressing Record and Stop. Keep the captured audio.
                 if warmup:
-                    raise ValueError("Turbo Q5 failed during initialization")
+                    raise ValueError(f"{self.label} failed during initialization")
                 self.close()
                 self._start()
             with self._deadline(15 if warmup else max(60, 2 * audio.size / 16000)):
@@ -147,4 +153,4 @@ class Turbo:
             return " ".join(filter(None, parts))
         except (OSError, ValueError, struct.error) as exc:
             self.close()
-            raise RuntimeError("Turbo Q5 stopped. Retry resources or select another model.") from exc
+            raise RuntimeError(f"{self.label} stopped. Retry resources or select another model.") from exc
