@@ -137,14 +137,18 @@ export function createPythonBridge(): Bridge {
 
   async function poll(waitForChange = false) {
     if (polling || !visible) return
-    const revision = waitForChange && !inFlight ? currentRevision() : undefined
+    const previous = currentRevision()
+    const revision = waitForChange && !inFlight ? previous : undefined
     polling = revision === undefined ? 'snapshot' : 'waiting'
     const { promise, version } = readState(revision)
     try { await promise } catch { /* Connection failure is published separately. */ }
     finally { polling = undefined }
     if (visible) {
+      const next = currentRevision()
       if (version !== stateVersion && revision === undefined) void poll()
-      else timer = window.setTimeout(() => { timer = undefined; void poll(true) }, currentRevision() === undefined ? 750 : 25)
+      // Listen immediately for rapid transitions, but back off if the backend repeats a revision.
+      else if (previous !== undefined && next !== undefined && next > previous) void poll(true)
+      else timer = window.setTimeout(() => { timer = undefined; void poll(true) }, next === undefined ? 750 : 25)
     }
   }
 
@@ -212,6 +216,12 @@ export function createPythonBridge(): Bridge {
         : lastState === initialState
       if (fresh && state && typeof state.recording === 'boolean' && state.recording !== lastState?.recording) {
         publish({ ...state, connected: true, connection_error: undefined })
+        // If the old wait finished before this acknowledgement, skip its remaining retry delay.
+        if (timer !== undefined && currentRevision() !== undefined) {
+          window.clearTimeout(timer)
+          timer = undefined
+          void poll(true)
+        }
       } else refreshVisibleState()
     }
   }
