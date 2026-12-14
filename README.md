@@ -51,19 +51,22 @@ Get-FileHash -Algorithm SHA256 .\Local-Dictation-x64-CPU.exe
 | --- | --- |
 | Click the bubble | Start or stop recording |
 | Drag the bubble | Move it to any screen edge, over the taskbar or onto another monitor |
+| Window → Move bubble | Click the display preview or use arrow keys, then choose **Move bubble**. Hold Shift for larger steps. **Reset** places the bubble above the taskbar. |
 | Right-click the bubble | Toggle Quick History. Click outside to dismiss it |
 | Settings → Start/Stop Key | Change the global shortcut |
 | History / Exports | Review the last five transcripts or export plain text and Markdown |
-| Hide to tray | Hide all windows while keeping dictation available |
+| Window → Hide to tray | Hide all windows while keeping dictation available |
 | Tray → Quit | Exit the app and its managed backend |
 
 Open **Recording → Microphone** and speak. The bars beside each input show which microphones pick up your voice. Choose an input to use it immediately. Its meter stays visible while you record. Other inputs are checked only while the list is open. Refresh the list after connecting a new microphone.
 
-In **Settings**, choose **Save changes** in the bottom bar to apply your selection.
+**Settings → Interface** changes take effect immediately. For transcription, output or shortcut changes, choose **Save changes**. Leave **Save Location** empty to use Documents.
 
-Closing the main window keeps the app running. Open Local Dictation again to restore the window, then select **Show bubble** if needed.
+**Previous transcript** shows the last successful result during a new recording or after an unsuccessful attempt. Check the timestamp before using **Copy previous**. In **History**, search filters the list. Export and **Clear all history** apply to every saved entry. Clearing also cancels a pending paste.
 
-**Settings → Interface & Output → Floating bubble → Always on top** is on by default. The change takes effect immediately and is remembered on this PC. Turn it off to let ordinary windows cover the bubble. If the taskbar covers it, turn the option back on and select **Show bubble**. Quick History opens inside the usable desktop.
+Closing the main window keeps the app running. Open Local Dictation again to restore the window, then select **Window → Show bubble** if needed.
+
+**Settings → Interface → Floating bubble → Always on top** is on by default. The change takes effect immediately and is remembered on this PC. Turn it off to let ordinary windows cover the bubble. If the taskbar covers it, turn the option back on and select **Window → Show bubble**. Quick History opens inside the usable desktop.
 
 ## Models
 
@@ -74,7 +77,7 @@ Closing the main window keeps the app running. Open Local Dictation again to res
 | **High Accuracy** · Whisper large-v3 | Accuracy-focused transcription with more memory available | CPU, CUDA or AMD Vulkan | Download in Models |
 | **Turbo Q5** · whisper.cpp | Quantized multilingual Whisper | NVIDIA CUDA or AMD Vulkan | [NVIDIA add-on](#optional-turbo-q5-for-nvidia) or AMD download |
 
-Open **Models** to download a model or register a compatible faster-whisper/CTranslate2 folder. Choose the model, input language and device in **Settings**, then save. The app checks the new model before switching.
+Open **Models** to download a model or register a compatible faster-whisper/CTranslate2 folder. Use **Choose model** to open the model setting, then select a model, input language and device and save. The app checks the new model before switching.
 
 - Fresh English profiles use Starter English when Balanced is unavailable. Upgrades keep saved choices.
 - Starter English requires **English (US)**. Use **Auto** or **CPU** for CPU recognition, or **AMD GPU** for DirectML. For automatic language detection, use a multilingual model.

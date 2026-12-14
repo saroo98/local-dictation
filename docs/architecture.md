@@ -38,8 +38,9 @@ cannot become a new start. Python-only launch retains its legacy interface.
 The Windows bubble is a non-activating 44 × 44 logical pixel window with
 a circular hit region. The webview retains pointer capture during a drag.
 Rust uses the physical cursor and scaled grip to position the circle within
-the full monitor bounds. Only the initial default and Quick History use the
-work area, which excludes the taskbar. Python persists the physical position,
+the full monitor bounds. The Window dialog also accepts a percentage
+on each axis for placement on the main window's monitor. The default, Reset
+and Quick History use the work area, which excludes the taskbar. Python persists the physical position,
 including (0, 0). The main webview saves the always-on-top preference locally
 and applies it through Tauri at startup and on change. The default is on.
 
@@ -85,7 +86,10 @@ failed change keeps the previous model/settings. Text publication and history
 persistence precede optional clipboard/paste delivery. Paste workers claim one
 session and check the writable target identity, history revision and clipboard
 sequence again before injection. A failed clipboard operation preserves the
-text. Manual copying from native views uses the Windows Unicode clipboard.
+text. Successful results carry a timestamp for distinguishing retained text
+from a new attempt. The desktop includes the history revision shown during
+clear confirmation. The backend checks it under the history lock before
+writing or cancelling any pending paste. Manual copying from native views uses the Windows Unicode clipboard.
 
 Audio driver startup overlaps model loading. The faster-whisper probe runs the feature
 extractor, encoder and a single decoder step.
