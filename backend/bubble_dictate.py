@@ -2310,11 +2310,8 @@ def stop_recording(reason: str = "unknown") -> None:
     if not chunks and duration_seconds >= config.MIN_AUDIO_SECONDS:
         with state_lock:
             stream, audio_stream = audio_stream, None
-        try:
-            if stream is not None:
-                stream.close()
-        except Exception as exc:
-            log_exception("Microphone cleanup failed", exc)
+        if stream is not None:
+            _close_microphone(stream)
         with state_lock:
             transcribing = False
             operation_error = "No audio received from the microphone. Check the input device and retry recording resources."
@@ -2410,9 +2407,10 @@ def process_recording(chunks: List[np.ndarray], session_id: int, *, allow_paste:
         pending_clipboard_retry = sequence is None
         pending_clipboard_sequence = before if pending_clipboard_retry else sequence
         waiting_for_target_click = sequence != 0
-        if not sequence:
-            paste_after_transcription = None
         selected = paste_after_transcription
+        # A click made during inference can retry a busy clipboard on that same field.
+        if sequence == 0 or (sequence is None and selected and selected.click_point is None):
+            selected = paste_after_transcription = None
         if sequence is None:
             operation_error = CLIPBOARD_ERROR
     if sequence == 0:
@@ -4541,18 +4539,28 @@ def restart_hotkey_listener(raw: str) -> None:
 
 # UI Automation control-type ids for editable controls.
 _UIA_EDIT_CONTROL_TYPE = 50004
+_UIA_TEXT_CONTROL_TYPE = 50020
 _UIA_DOCUMENT_CONTROL_TYPE = 50030
 NATIVE_WINDOW_MARKER = "LocalDictationNativeWindow"
 
 
-def window_process_id(hwnd) -> int:
+def window_at_point(point):
     user32 = ctypes.windll.user32
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.WindowFromPoint.restype = wintypes.HWND
+    hwnd = user32.WindowFromPoint(wintypes.POINT(*point))
+    if not hwnd:
+        return None
     user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
     user32.GetAncestor.restype = wintypes.HWND
+    return user32.GetAncestor(hwnd, 2) or hwnd  # GA_ROOT: includes WebView child windows.
+
+
+def window_process_id(hwnd) -> int:
+    user32 = ctypes.windll.user32
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-    top = user32.GetAncestor(hwnd, 2) or hwnd  # GA_ROOT: includes WebView child windows.
     process_id = wintypes.DWORD()
-    user32.GetWindowThreadProcessId(top, ctypes.byref(process_id))
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
     return process_id.value
 
 
@@ -4562,8 +4570,7 @@ def window_is_app_owned(hwnd) -> bool:
     user32 = ctypes.windll.user32
     user32.GetPropW.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
     user32.GetPropW.restype = wintypes.HANDLE
-    top = user32.GetAncestor(hwnd, 2) or hwnd
-    return bool(user32.GetPropW(top, NATIVE_WINDOW_MARKER))
+    return bool(user32.GetPropW(hwnd, NATIVE_WINDOW_MARKER))
 
 
 def element_is_writable(element, module) -> bool:
@@ -4586,20 +4593,22 @@ def focused_control_id(click_point, *, require_focus=True):
 
     module = client.GetModule("UIAutomationCore.dll")
     automation = client.CreateObject(module.CUIAutomation, interface=module.IUIAutomation)
-    if click_point is not None and not require_focus:
-        # Focus may still be moving on mouse-up. Remember only the writable control under the pointer.
+    if click_point is not None:
         clicked = automation.ElementFromPoint(module.tagPOINT(*click_point))
-        if clicked is None or not element_is_writable(clicked, module):
+        # An editor can expose its text as a child of the writable control.
+        if clicked and clicked.CurrentControlType == _UIA_TEXT_CONTROL_TYPE and clicked.CurrentIsEnabled:
+            clicked = automation.ControlViewWalker.GetParentElement(clicked)
+        if not clicked:
             return None
-        return tuple(clicked.GetRuntimeId())
+        if not require_focus:
+            # Keyboard focus can still be moving on mouse-up.
+            return tuple(clicked.GetRuntimeId()) if element_is_writable(clicked, module) else None
     element = automation.GetFocusedElement()
     if element is None or not element_is_writable(element, module):
         return None
     runtime_id = tuple(element.GetRuntimeId())
-    if click_point is not None:
-        clicked = automation.ElementFromPoint(module.tagPOINT(*click_point))
-        if clicked is None or tuple(clicked.GetRuntimeId()) != runtime_id:
-            return None
+    if click_point is not None and tuple(clicked.GetRuntimeId()) != runtime_id:
+        return None
     return runtime_id if element.CurrentHasKeyboardFocus else None
 
 
@@ -4611,7 +4620,13 @@ def focused_editable_target(click_point: Optional[tuple[int, int]] = None, *, re
     try:
         user32 = ctypes.windll.user32
         user32.GetForegroundWindow.restype = wintypes.HWND
-        hwnd = user32.GetForegroundWindow()
+        # Mouse-up can precede window activation. Only final verification requires foreground.
+        def window():
+            if click_point is not None and not require_focus:
+                return window_at_point(click_point)
+            return user32.GetForegroundWindow()
+
+        hwnd = window()
         if not hwnd or window_is_app_owned(hwnd):
             return None
         comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
@@ -4619,7 +4634,7 @@ def focused_editable_target(click_point: Optional[tuple[int, int]] = None, *, re
             runtime_id = focused_control_id(click_point, require_focus=require_focus)
         finally:
             comtypes.CoUninitialize()
-        if runtime_id and user32.GetForegroundWindow() == hwnd:
+        if runtime_id and window() == hwnd:
             return hwnd, runtime_id
     except Exception:
         return None
@@ -4629,6 +4644,9 @@ def focused_editable_target(click_point: Optional[tuple[int, int]] = None, *, re
 def start_target_lookup(request: PasteTarget) -> None:
     # UI Automation may block. Let inference and the mouse hook continue independently.
     def lookup() -> None:
+        with state_lock:
+            if shutting_down or request.session_id != current_recording_session_id or request is not paste_after_transcription:
+                return
         identity = focused_editable_target(request.click_point, require_focus=request.click_point is None)
         with state_lock:
             if shutting_down or request is not paste_after_transcription:
@@ -4652,8 +4670,9 @@ CLIPBOARD_ERROR = "Clipboard unavailable. Text retained. Click a writable text f
 PASTE_ERROR = "Paste was not delivered. Text retained. Click a writable text field to retry."
 
 
-def delivery_is_current(session_id: int, revision: int) -> bool:
-    return not shutting_down and current_recording_session_id == session_id and history_revision == revision
+def delivery_is_current(session_id: int, revision: int, request: Optional[PasteTarget] = None) -> bool:
+    return (not shutting_down and current_recording_session_id == session_id and history_revision == revision
+            and (request is None or request is paste_after_transcription))
 
 
 def clipboard_sequence() -> int:
@@ -4671,18 +4690,43 @@ def copy_transcript_for_paste(text: str) -> int:
 
 def paste_target_matches(target, click_point) -> bool:
     focused = focused_editable_target(click_point)
-    if click_point is not None and focused is None:
+    if focused is None:
         # Allow one more focus transition, never a different control.
         time.sleep(config.PASTE_DELAY_SECONDS)
         focused = focused_editable_target(click_point)
     return focused == target
 
 
+def paste_keys_held() -> bool:
+    from pynput._util.win32 import VK
+
+    keys = (VK.CONTROL, VK.MENU, VK.SHIFT, VK.LWIN, VK.RWIN, VK.LBUTTON)
+    return any(ctypes.windll.user32.GetAsyncKeyState(key) & 0x8000 for key in keys)
+
+
+def send_paste_shortcut() -> bool:
+    from pynput._util.win32 import INPUT, KEYBDINPUT, VK
+
+    pyautogui.failSafeCheck()
+    # Submit one Ctrl+V chord. Unlike keybd_event, SendInput reports blocked input.
+    events = (INPUT * 4)()
+    for index, key in enumerate((VK.CONTROL, ord("V"), ord("V"), VK.CONTROL)):
+        events[index].type = INPUT.KEYBOARD
+        events[index].value.ki = KEYBDINPUT(wVk=key, dwFlags=KEYBDINPUT.KEYUP if index >= 2 else 0)
+    size = ctypes.sizeof(INPUT)
+    sent = ctypes.windll.user32.SendInput(len(events), events, size)
+    if 0 < sent < len(events):
+        # Release only the keys we pressed. Never repeat V-down after a partial send.
+        first_up = 2 if sent == 2 else 3
+        ctypes.windll.user32.SendInput(len(events) - first_up, ctypes.byref(events, first_up * size), size)
+    return sent >= 2
+
+
 def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
                                click_point: Optional[tuple[int, int]] = None,
                                target=None, sequence: Optional[int] = None,
                                revision: Optional[int] = None, retry_copy: bool = False,
-                               ready_at: float = 0.0) -> bool:
+                               ready_at: float = 0.0, request: Optional[PasteTarget] = None) -> bool:
     global pending_clipboard_sequence, pending_clipboard_retry, operation_error
     if not text:
         return False
@@ -4704,7 +4748,7 @@ def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
         if retry_copy and not paste_target_matches(target, click_point):
             return False
         with state_lock:
-            if not delivery_is_current(session_id, revision):
+            if not delivery_is_current(session_id, revision, request):
                 return False
         if retry_copy:
             sequence = copy_transcript_for_paste(text) if before == clipboard_sequence() else 0
@@ -4722,14 +4766,22 @@ def paste_text_to_active_target(text: str, *, session_id: Optional[int] = None,
                 if delivery_is_current(session_id, revision) and pending_clipboard_sequence == sequence:
                     pending_clipboard_sequence = 0
             return False
+        # Fast recognition can finish while the stop shortcut is still held.
+        for _ in range(20):
+            if not paste_keys_held():
+                break
+            time.sleep(0.02)
+        else:
+            return False
         if not paste_target_matches(target, click_point):
             return False
-        if clipboard_sequence() != sequence:
+        if clipboard_sequence() != sequence or paste_keys_held():
             return False
         with state_lock:
-            if not delivery_is_current(session_id, revision):
+            if not delivery_is_current(session_id, revision, request):
                 return False
-        pyautogui.hotkey("ctrl", "v", _pause=False)
+        if not send_paste_shortcut():
+            return False
     except Exception as exc:
         log(f"Paste failed ({type(exc).__name__}).")
         return False
@@ -4772,8 +4824,10 @@ def paste_after_target_click(*, click_point: Optional[tuple[int, int]] = None,
         revision = history_revision
         sequence = pending_clipboard_sequence
         retry_copy = pending_clipboard_retry
+        # Keep listening while focus, the clipboard or the shortcut is being checked.
         waiting_for_target_click = False
-        paste_after_transcription = None
+        if request is None:
+            request = paste_after_transcription = PasteTarget(session_id, click_point)
     unchanged = sequence is None or sequence == clipboard_sequence()
     if unchanged and click_point is not None and target is None:
         ready_at = time.monotonic() + config.PASTE_DELAY_SECONDS
@@ -4781,7 +4835,7 @@ def paste_after_target_click(*, click_point: Optional[tuple[int, int]] = None,
     attempted = unchanged and (click_point is None or target is not None)
     delivered = attempted and paste_text_to_active_target(
         text, session_id=session_id, click_point=click_point, target=target, sequence=sequence, revision=revision,
-        retry_copy=retry_copy, ready_at=ready_at,
+        retry_copy=retry_copy, ready_at=ready_at, request=request,
     )
     with state_lock:
         if not delivery_is_current(session_id, revision) or recording or transcribing:
@@ -4789,9 +4843,16 @@ def paste_after_target_click(*, click_point: Optional[tuple[int, int]] = None,
         sequence = pending_clipboard_sequence
         replaced = not delivered and sequence is not None and (not sequence or sequence != clipboard_sequence())
         waiting_for_target_click = not delivered and not replaced
-        if (attempted or replaced) and operation_error in ("", PASTE_ERROR, CLIPBOARD_ERROR):
+        if not waiting_for_target_click or request is paste_after_transcription:
+            paste_after_transcription = None
+        next_click = paste_after_transcription
+        if not next_click and (attempted or replaced) and operation_error in ("", PASTE_ERROR, CLIPBOARD_ERROR):
             operation_error = PASTE_ERROR if waiting_for_target_click else ""
-    if replaced:
+    if next_click:
+        # If lookup is still running, its worker will see waiting_for_target_click instead.
+        if next_click.identity is not None:
+            paste_after_target_click(request=next_click)
+    elif replaced:
         reset_bubble_if_current(session_id)
     elif attempted and not delivered:
         set_bubble(config.PASTE_READY_LABEL, config.PASTE_READY_BG)
@@ -4827,10 +4888,7 @@ def should_ignore_bubble_release(now: Optional[float] = None) -> bool:
 
 def click_is_inside_bubble(x: int, y: int) -> bool:
     if os.name == 'nt':
-        user32 = ctypes.windll.user32
-        user32.WindowFromPoint.argtypes = [wintypes.POINT]
-        user32.WindowFromPoint.restype = wintypes.HWND
-        hwnd = user32.WindowFromPoint(wintypes.POINT(x, y))
+        hwnd = window_at_point((x, y))
         if hwnd and window_is_app_owned(hwnd):
             return True
     if not visual_shell_enabled(backend_owner):
@@ -4858,7 +4916,8 @@ def on_global_mouse_click(x, y, button, pressed) -> None:
     if button != mouse.Button.left:
         return
 
-    if should_ignore_global_left_click():
+    # Suppress the bubble gesture, but accept a new field click immediately after release.
+    if (left_button_down or drag_moved) and should_ignore_global_left_click():
         return
 
     with state_lock:
@@ -4871,22 +4930,11 @@ def on_global_mouse_click(x, y, button, pressed) -> None:
     with state_lock:
         if session_id != current_recording_session_id:
             return
-        if waiting_for_target_click:
-            paste_after_transcription = None
-            request = None
-        elif transcribing or paste_after_transcription:
-            ready_at = time.monotonic() + config.PASTE_DELAY_SECONDS
-            request = paste_after_transcription = PasteTarget(session_id, (x, y), ready_at)
-        else:
+        if not (waiting_for_target_click or transcribing or paste_after_transcription):
             return
-    if request:
-        start_target_lookup(request)
-        return
-    threading.Thread(
-        target=paste_after_target_click,
-        kwargs={"click_point": (x, y), "expected_session_id": session_id},
-        daemon=True,
-    ).start()
+        ready_at = time.monotonic() + config.PASTE_DELAY_SECONDS
+        request = paste_after_transcription = PasteTarget(session_id, (x, y), ready_at)
+    start_target_lookup(request)
 
 
 # ---------------------------------------------------------------------
