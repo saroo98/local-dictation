@@ -8,6 +8,21 @@ import { createMockBridge } from '@/bridge/mockBridge'
 import { RecordingPage } from '@/pages/RecordingPage'
 
 describe('recording page', () => {
+  it('switches the microphone immediately and locks it during recording', async () => {
+    const user = userEvent.setup()
+    const bridge = createMockBridge()
+    bridge.listMicrophones = async () => [{ id: 'desk', name: 'Desk microphone' }]
+    const save = vi.spyOn(bridge, 'saveSettings')
+    render(<BridgeContext.Provider value={bridge}><RecordingPage /></BridgeContext.Provider>)
+    const input = await screen.findByRole('combobox', { name: 'Microphone' })
+    await user.click(input)
+    await user.click(await screen.findByRole('option', { name: 'Desk microphone' }))
+    expect(save).toHaveBeenCalledExactlyOnceWith({ microphone: 'desk' })
+    expect(input).toHaveTextContent('Desk microphone')
+    await user.click(screen.getByRole('button', { name: 'Start recording' }))
+    expect(input).toBeDisabled()
+  })
+
   it('distinguishes silence from a freshly copied result', async () => {
     const bridge = createMockBridge()
     const state = { ...await bridge.getState(), no_speech: true, latestTranscript: 'Previous result' }

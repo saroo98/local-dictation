@@ -16,7 +16,6 @@ export function HotkeyInput({ value, onChange, disabled = false }: { value: stri
         }
       }}
       onChange={(event) => onChange(event.target.value)}
-      className="max-w-xs"
     />
   )
 }

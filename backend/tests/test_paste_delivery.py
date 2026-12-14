@@ -28,7 +28,8 @@ class PasteDeliveryTests(unittest.TestCase):
         self.save = self.enterContext(patch.object(app, "add_transcript_to_history"))
         self.copy = self.enterContext(patch.object(app.pyperclip, "copy"))
         self.read = self.enterContext(patch.object(app.pyperclip, "paste", return_value="Example"))
-        self.hotkey = self.enterContext(patch.object(app.pyautogui, "hotkey"))
+        self.keys = self.enterContext(patch.object(app.ctypes.windll.user32, "GetAsyncKeyState", return_value=0))
+        self.hotkey = self.enterContext(patch.object(app, "send_paste_shortcut", return_value=True))
         self.focus = self.enterContext(patch.object(app, "focused_editable_target", return_value=(1, (2,))))
         self.bubble = self.enterContext(patch.object(app, "set_bubble"))
         self.window_check = self.enterContext(patch.object(app, "click_is_inside_bubble", return_value=False))
@@ -44,6 +45,27 @@ class PasteDeliveryTests(unittest.TestCase):
         app.waiting_for_target_click = False
         app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
         self.window_check.assert_not_called()
+
+    def test_fast_click_after_bubble_release_is_distinct_from_the_bubble_gesture(self):
+        app.remember_bubble_left_click()
+        with patch.multiple(app, left_button_down=True, drag_moved=False):
+            app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
+            self.focus.assert_not_called()
+            app.left_button_down = False
+            app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
+        self.hotkey.assert_called_once()
+
+    def test_latest_click_wins_even_when_an_older_lookup_runs_last(self):
+        app.pending_clipboard_sequence = 10
+        with patch.object(app.threading, "Thread") as workers:
+            app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
+            app.on_global_mouse_click(30, 40, app.mouse.Button.left, False)
+        first, second = (call.kwargs["target"] for call in workers.call_args_list)
+        second()
+        first()
+        self.focus.assert_called_with((30, 40))
+        self.hotkey.assert_called_once()
+        self.assertFalse(app.waiting_for_target_click)
 
     def test_empty_speech_reports_no_result_and_preserves_previous_text(self):
         app.transcribing = True
@@ -67,7 +89,7 @@ class PasteDeliveryTests(unittest.TestCase):
         queued = thread.call_args.kwargs
         app.current_recording_session_id = 8
         app.latest_transcript = "Next"
-        queued["target"](**queued["kwargs"])
+        queued["target"]()
         self.focus.assert_not_called()
         self.hotkey.assert_not_called()
         self.assertTrue(app.waiting_for_target_click)
@@ -83,13 +105,48 @@ class PasteDeliveryTests(unittest.TestCase):
         self.transcribe()
         self.assertEqual(attempts, [0, 0])
         self.copy.assert_called_once_with("Example")
-        self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
+        self.hotkey.assert_called_once_with()
         self.assertFalse(app.waiting_for_target_click)
 
     def test_auto_paste_has_only_the_short_pre_dispatch_guard(self):
         self.transcribe()
-        self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
+        self.hotkey.assert_called_once_with()
         self.sleep.assert_called_once_with(0.04)
+
+    def test_auto_paste_waits_for_stop_shortcut_release_then_rechecks_the_target(self):
+        self.keys.return_value = 0x8000
+
+        def release(seconds):
+            if seconds == 0.02:
+                self.hotkey.assert_not_called()
+                self.keys.return_value = 0
+
+        self.sleep.side_effect = release
+        self.transcribe()
+        self.sleep.assert_called_with(0.02)
+        self.assertEqual(self.focus.call_count, 2)
+        self.hotkey.assert_called_once()
+
+    def test_held_modifier_leaves_text_for_the_next_click(self):
+        self.keys.return_value = 0x8000
+        self.transcribe()
+        self.hotkey.assert_not_called()
+        self.assertTrue(app.waiting_for_target_click)
+        self.assertLessEqual(sum(call.args[0] for call in self.sleep.call_args_list), 0.5)
+        self.keys.return_value = 0
+        app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
+        self.hotkey.assert_called_once()
+        self.copy.assert_called_once_with("Example")
+
+    def test_blocked_shortcut_is_not_success_and_can_retry_on_click(self):
+        self.hotkey.side_effect = [False, True]
+        self.transcribe()
+        self.bubble.assert_called_with(app.config.PASTE_READY_LABEL, app.config.PASTE_READY_BG)
+        self.assertTrue(app.waiting_for_target_click)
+        app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
+        self.bubble.assert_called_with(app.config.PASTED_LABEL, app.config.PASTED_BG)
+        self.assertFalse(app.waiting_for_target_click)
+        self.copy.assert_called_once_with("Example")
 
     def test_auto_paste_keeps_original_field_identity(self):
         def switch_fields(_audio):
@@ -100,6 +157,81 @@ class PasteDeliveryTests(unittest.TestCase):
         self.transcribe()
         self.hotkey.assert_not_called()
         self.assertTrue(app.waiting_for_target_click)
+
+    def test_auto_paste_tolerates_temporary_focus_loss_only_in_the_original_field(self):
+        self.focus.side_effect = [(1, (2,)), None, (1, (2,))]
+        self.transcribe()
+        self.hotkey.assert_called_once()
+
+    def test_click_during_auto_paste_delay_selects_new_target_once(self):
+        def click(_seconds):
+            self.sleep.side_effect = None
+            self.focus.return_value = (2, (4,))
+            app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
+
+        self.sleep.side_effect = click
+        self.transcribe()
+        self.focus.assert_called_with((10, 20))
+        self.hotkey.assert_called_once()
+        self.copy.assert_called_once_with("Example")
+        self.assertFalse(app.waiting_for_target_click)
+        self.assertIsNone(app.paste_after_transcription)
+
+    def test_click_during_clipboard_verification_supersedes_still_focused_old_field(self):
+        def select():
+            self.read.side_effect = None
+            app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
+            return "Example"
+
+        # Windows can report the original focus for a short time after mouse-up.
+        self.focus.side_effect = lambda point, **_: (2, (4,)) if point else (1, (2,))
+        self.read.side_effect = select
+        self.transcribe()
+        self.focus.assert_called_with((10, 20))
+        self.hotkey.assert_called_once()
+        self.assertFalse(app.waiting_for_target_click)
+
+    def test_new_copy_cancels_a_click_during_auto_paste(self):
+        def click_and_copy(_seconds):
+            self.sleep.side_effect = None
+            app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
+            self.sequence.return_value = 11
+
+        self.sleep.side_effect = click_and_copy
+        self.transcribe()
+        self.hotkey.assert_not_called()
+        self.assertIsNone(app.paste_after_transcription)
+        self.assertFalse(app.waiting_for_target_click)
+
+    def test_late_click_lookup_can_finish_after_auto_paste_was_cancelled(self):
+        def select(_seconds):
+            self.sleep.side_effect = None
+            with patch.object(app.threading, "Thread") as thread:
+                app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
+                pending.append(thread.call_args.kwargs["target"])
+
+        pending = []
+        self.sleep.side_effect = select
+        self.transcribe()
+        self.hotkey.assert_not_called()
+        self.assertTrue(app.waiting_for_target_click)
+        self.focus.return_value = (2, (4,))
+        pending[0]()
+        self.focus.assert_called_with((10, 20))
+        self.hotkey.assert_called_once()
+        self.assertFalse(app.waiting_for_target_click)
+
+    def test_click_during_inference_survives_busy_first_write(self):
+        def select(_audio):
+            app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
+            return "Example"
+
+        self.decode.side_effect = select
+        self.copy.side_effect = [OSError("busy"), None]
+        self.transcribe()
+        self.focus.assert_called_with((10, 20))
+        self.hotkey.assert_called_once()
+        self.assertFalse(app.waiting_for_target_click)
 
     def test_deliberate_click_during_inference_replaces_auto_target_once(self):
         def select(_audio):
@@ -113,7 +245,7 @@ class PasteDeliveryTests(unittest.TestCase):
             self.transcribe()
         self.sleep.assert_not_called()
         self.focus.assert_called_with((10, 20))
-        self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
+        self.hotkey.assert_called_once_with()
 
     def test_click_during_inference_cannot_follow_focus_to_a_third_field(self):
         def select_then_switch(_audio):
@@ -138,7 +270,7 @@ class PasteDeliveryTests(unittest.TestCase):
             self.transcribe()
         self.sleep.assert_called_once()
         self.assertAlmostEqual(self.sleep.call_args.args[0], 0.025)
-        self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
+        self.hotkey.assert_called_once_with()
 
     def test_late_auto_probe_cannot_override_a_click_or_block_inference(self):
         def click(_audio):
@@ -155,7 +287,7 @@ class PasteDeliveryTests(unittest.TestCase):
         self.hotkey.assert_not_called()
         manual()
         self.focus.assert_called_with((10, 20))
-        self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
+        self.hotkey.assert_called_once_with()
 
     def test_worker_fallback_keeps_focus_probes_off_the_caller(self):
         app.process_recording([app.np.zeros(10)], 7, allow_paste=False)
@@ -231,14 +363,14 @@ class PasteDeliveryTests(unittest.TestCase):
         self.assertAlmostEqual(self.sleep.call_args.args[0], 0.025)
         self.read.assert_called_once_with()
         self.copy.assert_called_once_with("Example")
-        self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
+        self.hotkey.assert_called_once_with()
 
     def test_slow_target_lookup_adds_no_extra_click_delay(self):
         app.pending_clipboard_sequence = 10
         with patch.object(app.time, "monotonic", side_effect=[10, 10.120]):
             app.paste_after_target_click(click_point=(10, 20))
         self.sleep.assert_not_called()
-        self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
+        self.hotkey.assert_called_once_with()
 
     def test_click_waits_once_for_keyboard_focus_on_the_clicked_control(self):
         app.pending_clipboard_sequence = 10
@@ -247,7 +379,7 @@ class PasteDeliveryTests(unittest.TestCase):
         self.focus.assert_any_call((10, 20), require_focus=False)
         self.assertEqual(self.focus.call_count, 3)
         self.sleep.assert_called_with(0.04)
-        self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
+        self.hotkey.assert_called_once_with()
 
     def test_focus_retry_cannot_switch_to_another_control(self):
         app.pending_clipboard_sequence = 10
@@ -268,7 +400,7 @@ class PasteDeliveryTests(unittest.TestCase):
         app.paste_after_target_click(click_point=(10, 20))
         self.assertEqual(self.read.call_count, 2)
         self.copy.assert_called_once_with("Example")
-        self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
+        self.hotkey.assert_called_once_with()
         self.assertFalse(app.waiting_for_target_click)
 
     def test_copy_after_busy_read_cancels_verification_retry(self):
@@ -323,7 +455,7 @@ class PasteDeliveryTests(unittest.TestCase):
         announced = []
         self.bubble.side_effect = lambda *_: announced.append(app.control_state_data()["error"])
         app.paste_after_target_click(click_point=(10, 20))
-        self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
+        self.hotkey.assert_called_once_with()
         state = app.control_state_data()
         self.assertEqual(state["latestTranscript"], "Example")
         self.assertNotIn("Clipboard", state["error"])
@@ -335,7 +467,7 @@ class PasteDeliveryTests(unittest.TestCase):
         self.bubble.side_effect = RuntimeError("window closed")
         app.paste_after_target_click(click_point=(10, 20))
         app.paste_after_target_click(click_point=(10, 20))
-        self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
+        self.hotkey.assert_called_once_with()
         self.assertFalse(app.waiting_for_target_click)
 
     def test_clear_invalidates_an_inflight_paste_without_stopping_recording(self):
@@ -385,7 +517,7 @@ class PasteDeliveryTests(unittest.TestCase):
         self.copy.assert_not_called()
         thread.call_args.kwargs["target"]()
         self.copy.assert_called_once_with("Earlier")
-        self.hotkey.assert_called_once_with("ctrl", "v", _pause=False)
+        self.hotkey.assert_called_once_with()
 
     def test_clear_cancels_queued_history_copy_and_paste_even_if_session_id_stays_the_same(self):
         with patch.object(app.persistence, "atomic_write_json"), patch.object(app.threading, "Thread") as thread:
@@ -426,7 +558,68 @@ class PasteDeliveryTests(unittest.TestCase):
             self.assertEqual(second.read_text(), "second")
 
 
+class PasteShortcutTests(unittest.TestCase):
+    def test_windows_receives_one_checked_chord_and_only_keyups_for_partial_sends(self):
+        from pynput._util.win32 import INPUT, KEYBDINPUT, VK
+
+        for accepted in range(5):
+            with (
+                self.subTest(accepted=accepted),
+                patch.object(app.pyautogui, "failSafeCheck"),
+                patch.object(app.ctypes.windll.user32, "SendInput", return_value=accepted) as send,
+            ):
+                self.assertEqual(app.send_paste_shortcut(), accepted >= 2)
+                count, events, size = send.call_args_list[0].args
+                self.assertEqual((count, size), (4, app.ctypes.sizeof(INPUT)))
+                self.assertTrue(all(event.type == INPUT.KEYBOARD for event in events))
+                self.assertEqual(
+                    [(event.value.ki.wVk, event.value.ki.dwFlags) for event in events],
+                    [(VK.CONTROL, 0), (ord("V"), 0), (ord("V"), KEYBDINPUT.KEYUP), (VK.CONTROL, KEYBDINPUT.KEYUP)],
+                )
+                if 0 < accepted < 4:
+                    self.assertEqual(send.call_count, 2)
+                    count, ptr, _ = send.call_args.args
+                    cleanup = app.ctypes.cast(ptr, app.ctypes.POINTER(INPUT))
+                    self.assertEqual(count, 2 if accepted == 2 else 1)
+                    self.assertTrue(all(cleanup[i].value.ki.dwFlags == KEYBDINPUT.KEYUP for i in range(count)))
+                else:
+                    self.assertEqual(send.call_count, 1)
+
+
 class FocusIdentityTests(unittest.TestCase):
+    def test_click_captures_the_destination_before_windows_finishes_activation(self):
+        with (
+            patch.object(app, "window_is_app_owned", side_effect=lambda window: window == 7),
+            patch.object(app.ctypes.windll, "user32") as user32,
+            patch.object(app.comtypes, "CoInitializeEx"),
+            patch.object(app.comtypes, "CoUninitialize"),
+            patch.object(app, "focused_control_id", return_value=(2, 3)),
+        ):
+            user32.WindowFromPoint.return_value = 9
+            user32.GetAncestor.return_value = 8
+            user32.GetForegroundWindow.return_value = 7
+            clicked = app.focused_editable_target((10, 20), require_focus=False)
+            self.assertEqual(clicked, (8, (2, 3)))
+            self.assertIsNone(app.focused_editable_target((10, 20)))
+            user32.GetForegroundWindow.return_value = 8
+            self.assertEqual(app.focused_editable_target((10, 20)), clicked)
+
+    def test_clicked_text_must_belong_to_the_same_writable_editor(self):
+        editor = MagicMock(CurrentIsEnabled=True, CurrentControlType=50004, CurrentHasKeyboardFocus=True)
+        editor.GetCurrentPattern.return_value.QueryInterface.return_value.CurrentIsReadOnly = False
+        editor.GetRuntimeId.return_value = (2, 3)
+        with patch("comtypes.client.GetModule"), patch("comtypes.client.CreateObject") as create:
+            automation = create.return_value
+            automation.GetFocusedElement.return_value = editor
+            automation.ElementFromPoint.return_value = MagicMock(CurrentControlType=50020, CurrentIsEnabled=True)
+            parent = automation.ControlViewWalker.GetParentElement
+            parent.return_value = editor
+            self.assertEqual(app.focused_control_id((10, 20), require_focus=False), (2, 3))
+            self.assertEqual(app.focused_control_id((10, 20)), (2, 3))
+            parent.return_value = MagicMock(CurrentIsEnabled=True, CurrentControlType=50000)
+            self.assertIsNone(app.focused_control_id((10, 20), require_focus=False))
+            self.assertIsNone(app.focused_control_id((10, 20)))
+
     def test_focus_must_stay_with_the_clicked_control_and_foreground_window(self):
         element = MagicMock(CurrentIsEnabled=True, CurrentControlType=50004, CurrentHasKeyboardFocus=True)
         element.GetCurrentPattern.return_value.QueryInterface.return_value.CurrentIsReadOnly = False
@@ -450,6 +643,8 @@ class FocusIdentityTests(unittest.TestCase):
             element.CurrentHasKeyboardFocus = False
             self.assertIsNone(app.focused_editable_target())
             automation.ElementFromPoint.return_value = element
+            user32.WindowFromPoint.return_value = 2
+            user32.GetAncestor.return_value = 1
             self.assertEqual(app.focused_editable_target((10, 20), require_focus=False), (1, (2, 3)))
             self.assertIsNone(app.focused_editable_target((10, 20)))
             element.CurrentIsEnabled = False

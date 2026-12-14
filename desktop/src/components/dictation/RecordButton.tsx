@@ -10,13 +10,13 @@ export function RecordButton({ state, onToggle, disabled = false }: { state: App
     <Button
       type="button"
       size="lg"
-      className="h-28 w-28 shrink-0 flex-col rounded-full text-base shadow-xl"
+      className="size-[clamp(4.5rem,10vw,7rem)] shrink-0 flex-col gap-1 rounded-full p-0 text-sm lg:gap-2 lg:text-base"
       variant={recording ? 'destructive' : 'default'}
       onClick={onToggle}
       disabled={disabled || !state || state.connected === false || Boolean(state.loading || state.transcribing) || state.recording_ready === false}
       aria-label={recording ? 'Stop recording' : 'Start recording'}
     >
-      {recording ? <Square className="h-8 w-8 fill-current" strokeWidth={1.8} /> : <Mic className="h-8 w-8" strokeWidth={1.8} />}
+      {recording ? <Square className="size-6 fill-current lg:size-8" strokeWidth={1.8} /> : <Mic className="size-6 lg:size-8" strokeWidth={1.8} />}
       {recording ? 'Stop' : 'Start'}
     </Button>
   )

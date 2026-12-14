@@ -52,10 +52,10 @@ export function HistoryPage() {
   }
 
   return (
-    <div>
-      <PageHeader title="History" description="Search the last five transcripts. Export and Clear apply to the entire history." />
-      <div className="mb-4 flex flex-wrap items-center gap-3">
-        <div className="min-w-72 flex-1">
+    <div className="min-w-0 wrap-anywhere">
+      <PageHeader description="Search the last five transcripts. Export and Clear apply to the entire history." />
+      <div className="mb-3 flex flex-wrap items-center gap-2 sm:mb-4">
+        <div className="min-w-0 basis-full sm:flex-[1_1_12rem]">
           <HistorySearch value={query} onChange={setQuery} />
         </div>
         <Button type="button" variant="outline" disabled={!canExport} onClick={() => void exportHistory('txt')}>
@@ -71,7 +71,7 @@ export function HistoryPage() {
       {canRead && state.history_error ? <p role="alert" className="mb-4 text-sm text-destructive">
         {state.history_error} Clear to recover an empty history. The unreadable file will be backed up first.
       </p> : error || !canRead ? (
-        <div role="alert" className="mb-4 flex items-center gap-3 text-sm">
+        <div role="alert" className="mb-4 flex flex-wrap items-center gap-3 text-sm">
           <p className="text-destructive">{error ?? state?.connection_error ?? 'Waiting for dictation…'}</p>
           <Button variant="outline" disabled={!canRead} onClick={refresh}>Retry history</Button>
         </div>

@@ -141,13 +141,13 @@ describe('stage 6 device and Tauri surfaces', () => {
     expect(bridge.startBackend).not.toHaveBeenCalled()
   })
 
-  it('renders device choices including disabled Vulkan and saves the stored device value', async () => {
+  it('renders device choices including AMD and saves the stored device value', async () => {
     const user = userEvent.setup()
     const bridge = createBridge()
     renderWithBridge(<SettingsPage />, bridge)
 
     await user.click(await screen.findByLabelText('Device'))
-    expect(await screen.findByRole('option', { name: /Vulkan/i })).toHaveAttribute('aria-disabled', 'true')
+    expect(await screen.findByRole('option', { name: /AMD GPU/i })).not.toHaveAttribute('aria-disabled', 'true')
     await user.click(screen.getByRole('option', { name: /^CPU only$/i }))
     await user.click(screen.getByRole('button', { name: /save changes/i }))
 
@@ -160,7 +160,7 @@ describe('stage 6 device and Tauri surfaces', () => {
     expect(screen.getByText('Fast (464 MB)')).toBeInTheDocument()
   })
 
-  it('Tauri bubble left-click starts recording and right-click opens the React popover window', async () => {
+  it('starts recording on left-click and sends one native toggle per right-click across the bubble', async () => {
     const user = userEvent.setup()
     const bridge = createBridge()
     renderWithBridge(<FloatingBubbleSurface />, bridge)
@@ -169,8 +169,23 @@ describe('stage 6 device and Tauri surfaces', () => {
     expect(bridge.startRecording).toHaveBeenCalledOnce()
     expect(bridge.toggleRecording).not.toHaveBeenCalled()
 
-    await user.pointer({ keys: '[MouseRight]', target: screen.getByRole('button', { name: /toggle recording/i }) })
-    expect(invokeMock).toHaveBeenCalledWith('quick_popover_show')
+    const bubble = screen.getByRole('button', { name: /toggle recording/i })
+    await user.pointer({ keys: '[MouseRight]', target: bubble })
+    await user.pointer({ keys: '[MouseRight]', target: bubble })
+    expect(fireEvent.contextMenu(screen.getByRole('main'))).toBe(false)
+    expect(invokeMock.mock.calls).toEqual(Array(3).fill(['quick_popover_toggle']))
+    expect(bridge.startRecording).toHaveBeenCalledOnce()
+  })
+
+  it('explains the paste target when dictation is waiting for a click', async () => {
+    const bridge = createBridge({
+      onState(listener) {
+        listener({ ...idleState, waiting_for_target_click: true, status: 'paste-ready' })
+        return () => {}
+      },
+    })
+    renderWithBridge(<FloatingBubbleSurface />, bridge)
+    expect(await screen.findByRole('button', { name: 'Toggle recording' })).toHaveAttribute('title', expect.stringMatching(/click.*paste/i))
   })
 
   it('Tauri bubble drag uses native window dragging instead of toggling recording', async () => {
@@ -219,6 +234,14 @@ describe('stage 6 device and Tauri surfaces', () => {
     expect(screen.getByRole('button', { name: /tray/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^close$/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /close app/i })).not.toBeInTheDocument()
+  })
+
+  it('dismisses a press on the transparent margin without dismissing presses inside Quick History', async () => {
+    renderWithBridge(<QuickHistoryPopoverSurface />)
+    fireEvent.pointerDown(await screen.findByText('Recent transcript'))
+    expect(invokeMock).not.toHaveBeenCalledWith('quick_popover_hide')
+    fireEvent.pointerDown(screen.getByRole('main'))
+    expect(invokeMock).toHaveBeenCalledWith('quick_popover_hide')
   })
 
   it('copies full text from a truncated quick history row and confirms it inline', async () => {

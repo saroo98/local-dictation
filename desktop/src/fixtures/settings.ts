@@ -20,5 +20,5 @@ export const deviceModeChoices = [
   { label: 'Auto (CUDA -> CPU)', value: 'auto' },
   { label: 'CUDA (NVIDIA only)', value: 'cuda' },
   { label: 'CPU only', value: 'cpu' },
-  { label: 'Vulkan (not supported by faster-whisper backend)', value: 'vulkan', disabled: true },
+  { label: 'AMD GPU', value: 'amd' },
 ]

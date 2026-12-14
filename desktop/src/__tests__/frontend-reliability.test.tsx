@@ -82,13 +82,18 @@ describe('frontend reliability', () => {
   })
 
   it('does not let an older reconnect read overwrite a completed save', async () => {
-    let notify!: (state: AppState) => void
+    const subscribers = new Set<(state: AppState) => void>()
+    const notify = (state: AppState) => subscribers.forEach((subscriber) => subscriber(state))
     let resolveRead!: (value: typeof defaultSettings) => void
     const getSettings = vi.fn().mockResolvedValueOnce(defaultSettings)
       .mockImplementationOnce(() => new Promise((resolve) => { resolveRead = resolve }))
     const bridge = { ...createMockBridge(), getSettings, getState: vi.fn(async () => idle),
       saveSettings: vi.fn(async () => ({ ...defaultSettings, save_location: 'new location' })),
-      onState: (listener: (state: AppState) => void) => { notify = listener; listener(idle); return () => {} } }
+      onState: (listener: (state: AppState) => void) => {
+        subscribers.add(listener)
+        listener(idle)
+        return () => { subscribers.delete(listener) }
+      } }
     renderPage(<SettingsPage />, bridge)
     const input = await screen.findByLabelText('Save Location')
     await act(async () => { notify({ ...idle, connected: false }) })

@@ -12,6 +12,6 @@ export function localModelTier(model: ModelInfo | undefined, settings?: Settings
 // A single model scan returns both rankings.
 export function orderedModels(models: ModelInfo[], order: ModelOrder) {
   const rank = order === 'Speed' ? 'speed_rank' : 'accuracy_rank'
-  return models.filter((model) => model.available || localModelTier(model) !== 'Turbo Q5')
+  return models.filter((model) => model.available || model.amd_available !== undefined || localModelTier(model) !== 'Turbo Q5')
     .sort((a, b) => a[rank] - b[rank])
 }

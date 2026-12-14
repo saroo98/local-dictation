@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, Clipboard, Ellipsis, MicOff, Square } from 'lucide-react'
+import { AlertTriangle, Clipboard, Ellipsis, MicOff, Square } from 'lucide-react'
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 
 import { useBridge } from '@/bridge/bridgeContext'
@@ -9,8 +9,8 @@ import { cn } from '@/lib/cn'
 import {
   observeWindowVisibility,
   showMainWindow,
-  showQuickPopoverWindow,
   startBubbleDrag,
+  toggleQuickPopoverWindow,
   watchCurrentWindowMoved,
   type TauriWindowPosition,
 } from '@/tauri/windowControls'
@@ -19,7 +19,7 @@ const iconClasses: Record<AppState['status'], string> = {
   idle: 'bg-[#6250C8] text-white',
   recording: 'bg-destructive text-destructive-foreground',
   transcribing: 'bg-amber-500 text-amber-950',
-  'paste-ready': 'bg-sky-600 text-white',
+  'paste-ready': 'bg-sky-700 text-white',
   error: 'bg-destructive text-destructive-foreground',
 }
 
@@ -28,8 +28,17 @@ function StateIcon({ status }: { status: AppState['status'] }) {
   if (status === 'transcribing') return <Ellipsis className="h-5 w-5" strokeWidth={2} />
   if (status === 'paste-ready') return <Clipboard className="h-[18px] w-[18px]" strokeWidth={1.9} />
   if (status === 'error') return <AlertTriangle className="h-[18px] w-[18px]" strokeWidth={1.9} />
-  if (status === 'idle') return <img src="/branding/icon-white.svg" alt="" className="h-7 w-7" draggable={false} />
-  return <Check className="h-5 w-5" strokeWidth={1.8} />
+  return <img src="/branding/icon-white.svg" alt="" className="h-7 w-7" draggable={false} />
+}
+
+function bubbleTitle(state: AppState | null) {
+  if (state?.connection_error || state?.error) return state.connection_error || state.error
+  if (!state || state.loading) return 'Loading recording resources'
+  if (state.transcribing) return 'Transcribing'
+  if (state.recording) return 'Stop recording'
+  if (state.waiting_for_target_click) return 'Click in a text field to paste. Click the bubble to record again.'
+  if (state.no_speech) return 'No speech detected. Click to try again.'
+  return 'Start recording. Right-click to toggle Quick History.'
 }
 
 export function FloatingBubbleSurface() {
@@ -132,10 +141,10 @@ export function FloatingBubbleSurface() {
     } finally { actionPending.current = false; setPending(false) }
   }
 
-  async function showPopover(event: MouseEvent) {
+  async function togglePopover(event: MouseEvent) {
     event.preventDefault()
     try {
-      await showQuickPopoverWindow()
+      await toggleQuickPopoverWindow()
     } catch {
       await showMainWindow('history').catch(() => toast.error('Could not open history'))
     }
@@ -180,22 +189,21 @@ export function FloatingBubbleSurface() {
   }
 
   return (
-    <main className="grid h-screen w-screen place-items-center bg-transparent p-1">
+    <main className="grid h-screen w-screen place-items-center bg-transparent" onContextMenu={(event) => void togglePopover(event)}>
       <button
         type="button"
         aria-label="Toggle recording"
         aria-pressed={Boolean(state?.recording)}
         aria-disabled={recordingDisabled}
         aria-busy={pending || Boolean(state?.loading || state?.transcribing)}
-        title={state?.connection_error || state?.error || (state?.loading ? 'Loading recording resources' : state?.transcribing ? 'Transcribing' : state?.recording ? 'Stop recording' : noSpeech ? 'No speech detected. Click to try again.' : 'Start recording. Right-click for history.')}
+        title={bubbleTitle(state)}
         onPointerDown={beginDrag}
         onPointerMove={(event) => void maybeDrag(event)}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
         onClick={handleClick}
-        onContextMenu={(event) => void showPopover(event)}
         className={cn(
-          'grid h-11 w-11 place-items-center rounded-full border border-white/20 shadow-2xl shadow-slate-950/25 outline-none transition hover:scale-[1.03] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+          'grid size-11 cursor-pointer touch-none place-items-center rounded-full border border-white/30 outline-none select-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background active:brightness-95 motion-safe:transition-[scale,filter] motion-safe:duration-150 motion-safe:active:scale-95',
           iconClasses[status],
         )}
       >

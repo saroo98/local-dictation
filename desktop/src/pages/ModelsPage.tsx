@@ -23,10 +23,12 @@ export function ModelsPage() {
   const [revision, refresh] = useReducer((value: number) => value + 1, 0)
   const pendingDownloads = useRef(new Set<string>())
   const canRead = backendReady && state !== null && state.connected !== false
-  const selectedInstalled = models.some((model) => model.tier === state?.activeModel && model.available)
-  const disconnectedFolder = models.some((model) => model.source_type === 'local' && !model.available)
+  const selectedInstalled = models.some((model) => model.tier === state?.activeModel && (model.available || model.amd_available))
+  const disconnectedFolder = models.some((model) => model.custom && model.source_type === 'local' && !model.available)
+  const downloadsActive = models.some((model) => model.download_status === 'downloading')
+  const removalBlocked = state?.recording || state?.transcribing || downloadsActive
 
-  const downloading = useEffectEvent((list = models) => list.some((model) => model.download_status === 'downloading'))
+  const downloading = useEffectEvent((list?: ModelInfo[]) => list?.some((model) => model.download_status === 'downloading') ?? downloadsActive)
   useEffect(() => {
     if (!canRead) return
     let readId = 0
@@ -59,13 +61,23 @@ export function ModelsPage() {
     return () => { stop(); cancelRead() }
   }, [bridge, canRead, revision])
 
-  async function download(tier: string) {
+  const deleteModel = bridge.deleteModel
+  const removeModel = deleteModel && (async (tier: string) => {
+    await deleteModel(tier)
+    // A failed rescan must not leave the old files or registration actionable.
+    setModels((current) => current.filter((model) => model.tier !== tier))
+    toast.success(`Removed ${tier}`)
+    refresh()
+  })
+
+  async function download(tier: string, amd = false) {
     if (pendingDownloads.current.has(tier) || !canRead) return
     pendingDownloads.current.add(tier)
     setModels((current) => current.map((model) => model.tier === tier ? { ...model, download_status: 'downloading', download_error: '' } : model))
     try {
-      await bridge.downloadModel(tier)
-      toast.success(`Download started: ${tier}`)
+      if (amd) await bridge.downloadModel(tier, true)
+      else await bridge.downloadModel(tier)
+      toast.success(`Download started for ${tier}${amd ? ' on AMD' : ''}`)
       refresh()
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Could not start model download'
@@ -88,9 +100,9 @@ export function ModelsPage() {
   }
 
   return (
-    <div>
-      <PageHeader title="Models" description="Choose an installed model in Settings, download another or add your own." />
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+    <div className="min-w-0 wrap-anywhere">
+      <PageHeader description="Download a model or add your own. Choose which one to use in Settings." />
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 sm:mb-4">
         <ModelOrderToggle value={order} onChange={setOrder} />
         {disconnectedFolder && (
           <Button variant="outline" disabled={!canRead} onClick={refresh}>Check folders again</Button>
@@ -104,7 +116,7 @@ export function ModelsPage() {
         />
       </div>
       {error || !canRead ? (
-        <div role="alert" className="mb-4 flex items-center gap-3 text-sm">
+        <div role="alert" className="mb-4 flex flex-wrap items-center gap-3 text-sm">
           <p className="text-destructive">{error ?? state?.connection_error ?? 'Waiting for dictation…'}</p>
           <Button variant="outline" onClick={refresh} disabled={!canRead}>Retry models</Button>
         </div>
@@ -121,13 +133,16 @@ export function ModelsPage() {
         </div>
       )}
       {!loaded && !error && canRead ? <p className="mb-4 text-sm text-muted-foreground">Loading models...</p> : null}
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-3 sm:gap-4">
         {orderedModels(models, order).map((model) => (
           <ModelCard
             key={model.tier}
             model={model}
+            selected={model.tier === state?.activeModel}
+            removalBlocked={removalBlocked}
             disabled={!canRead || Boolean(state?.loading)}
-            onDownload={(tier) => { void download(tier) }}
+            onDownload={download}
+            onDelete={removeModel}
             onCopyPath={(tier) => {
               void bridge
                 .copyModelPath(tier)

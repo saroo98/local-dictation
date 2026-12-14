@@ -54,16 +54,16 @@ export function HelpAboutPage({ updates }: RoutePageProps) {
   }
 
   return (
-    <div>
-      <PageHeader title="Help/About" description="Local recording, recovery, and app information." />
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card className="lg:col-span-2">
+    <div className="@container/help min-w-0 wrap-anywhere">
+      <PageHeader description="Local recording, recovery, and app information." />
+      <div className="grid grid-cols-1 gap-3 @min-[42rem]/help:grid-cols-2 lg:gap-4">
+        <Card className="col-span-full">
           <CardHeader>
             <CardTitle>Version and updates</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3 text-sm">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <img src="/branding/logo-horizontal-color.svg" alt="Local Dictation" className="h-auto w-48 dark:hidden" width={627} height={128} />
                 <img src="/branding/logo-horizontal-white.svg" alt="Local Dictation" className="hidden h-auto w-48 dark:block" width={627} height={128} />
                 <p className="mt-2 text-muted-foreground">
@@ -88,7 +88,7 @@ export function HelpAboutPage({ updates }: RoutePageProps) {
                 {updates.status === 'offline' && <p>Couldn’t check GitHub. Try again later or view releases in your browser.</p>}
               </div>
               <label className="flex items-center gap-2">
-                <input type="checkbox" className="size-4 accent-primary" checked={updates.automatic} onChange={(event) => updates.toggle(event.target.checked)} />
+                <input type="checkbox" className="size-4 shrink-0 accent-primary" checked={updates.automatic} onChange={(event) => updates.toggle(event.target.checked)} />
                 Check GitHub automatically for updates
               </label>
               <p className="text-xs text-muted-foreground">Checks run about once a day while this window is open. You choose when to download and install.</p>
@@ -118,7 +118,7 @@ export function HelpAboutPage({ updates }: RoutePageProps) {
               <div className="mt-3 space-y-3">
                 <div className="rounded-lg border border-border bg-secondary/40 p-3">
                   <p role="status" aria-live="polite" className="font-medium">{backendStatus?.message ?? 'Checking backend status.'}</p>
-                  <dl className="mt-3 grid gap-2 text-muted-foreground sm:grid-cols-2">
+                  <dl className="mt-3 grid grid-cols-2 gap-2 text-muted-foreground">
                     <div>
                       <dt className="text-xs uppercase tracking-wide">Status</dt>
                       <dd>{backendStatus?.status ?? 'checking'}</dd>
@@ -128,7 +128,7 @@ export function HelpAboutPage({ updates }: RoutePageProps) {
                       <dd>{backendStatus?.health?.backend_owner ?? 'unknown'}</dd>
                     </div>
                   </dl>
-                  <p className="mt-3 break-all text-xs text-muted-foreground">Log: {backendStatus?.log_path ?? 'C:\\local-dictation\\dictation_debug.log'}</p>
+                  <p className="mt-3 wrap-anywhere text-xs text-muted-foreground">Log: {backendStatus?.log_path ?? 'C:\\local-dictation\\dictation_debug.log'}</p>
                 </div>
                 {state?.error || state?.connected === false ? <p role="alert" className="text-destructive">{state.connection_error || state.error}</p> : null}
                 <div className="flex flex-wrap gap-2">

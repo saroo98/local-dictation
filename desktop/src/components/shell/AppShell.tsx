@@ -11,11 +11,16 @@ interface AppShellProps {
 
 export function AppShell({ children, navigation }: AppShellProps) {
   return (
-    <div className="grid min-h-screen ld-shell-grid bg-background text-foreground">
+    <div className="ld-shell-grid grid h-full grid-rows-[minmax(0,1fr)]">
       <Sidebar navigation={navigation} />
-      <main className="min-w-0 border-l border-border/70">
+      <main className="flex min-w-0 flex-col border-l border-border">
         <TopBar title={navigation.activeRoute.title} />
-        <div className="mx-auto max-w-6xl px-6 py-5">{children}</div>
+        <div
+          key={navigation.activeRouteId}
+          className="min-h-0 flex-1 overflow-y-auto scroll-pb-16 wrap-anywhere"
+        >
+          <div className="mx-auto max-w-6xl px-(--page-gutter) py-3 sm:py-4 lg:py-5">{children}</div>
+        </div>
       </main>
     </div>
   )

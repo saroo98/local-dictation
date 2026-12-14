@@ -46,6 +46,13 @@ try {
         -not (Test-Path -LiteralPath $Backend -PathType Leaf) -or (Get-Item -LiteralPath $Backend).Length -eq 0) {
         throw "The Windows x64 installer requires a bundled speech engine. Rebuild the sidecar before packaging."
     }
+    $Vulkan = Join-Path $RepoRoot "build\vulkan"
+    $RequiredVulkan = @("turbo-worker.exe", "LICENSE-whisper.cpp.txt", "LICENSE-Whisper.txt", "NOTICE.txt")
+    $StagedVulkan = @(Get-ChildItem -LiteralPath $Vulkan -File -Recurse -Force -Name)
+    if ((Compare-Object $RequiredVulkan $StagedVulkan) -or
+        $Bundle.resources.'../../build/vulkan/' -ne "vulkan/") {
+        throw "Vulkan resources incomplete. Rebuild without -SkipBackend."
+    }
     $NoticeArgs = @()
     if (-not $CpuOnly) { $NoticeArgs += "--cuda" }
     & (Join-Path $RepoRoot ".venv\Scripts\python.exe") (Join-Path $PSScriptRoot "prepare-notices.py") @NoticeArgs
@@ -55,7 +62,7 @@ try {
         throw "Unexpected CUDA libraries in the Python runtime. Check the pinned backend wheels."
     }
     foreach ($RequiredFile in @("base_library.zip", "python3[0-9]*.dll", "ctranslate2.dll", "libportaudio64bit.dll",
-            "silero_vad_v6.onnx", "tokenizers.pyd", "onnxruntime_pybind11_state.pyd", "onnxruntime_providers_shared.dll")) {
+            "silero_vad_v6.onnx", "tokenizers.pyd", "onnxruntime_pybind11_state.pyd", "onnxruntime_providers_shared.dll", "DirectML.dll")) {
         if (-not ($RuntimeFiles.Name -like $RequiredFile)) {
             throw "Backend runtime missing $RequiredFile. Rebuild the sidecar before packaging."
         }

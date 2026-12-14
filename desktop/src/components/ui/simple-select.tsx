@@ -37,7 +37,7 @@ export function SimpleSelect({
 
   return (
     <Select value={value} onValueChange={onValueChange} disabled={disabled}>
-      <SelectTrigger id={id} aria-label={ariaLabel} className={cn(className)}>
+      <SelectTrigger id={id} aria-label={ariaLabel} title={selectedOption?.label} className={cn(className)}>
         {selectedOption?.selectedContent ?? <SelectValue />}
       </SelectTrigger>
       <SelectContent>

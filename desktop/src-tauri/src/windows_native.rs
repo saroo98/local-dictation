@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     ffi::{OsStr, OsString},
     mem::{size_of, zeroed},
@@ -31,8 +32,12 @@ use windows_sys::Win32::{
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            EnumChildWindows, GetWindowThreadProcessId, RemovePropW, SetPropW, MA_NOACTIVATE,
-            WM_CREATE, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_PARENTNOTIFY,
+            CallNextHookEx, EnumChildWindows, GetAncestor, GetWindowLongPtrW,
+            GetWindowThreadProcessId, PostMessageW, RemovePropW, SetPropW, SetWindowsHookExW,
+            UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, GWLP_HINSTANCE, HC_ACTION, HHOOK,
+            MA_NOACTIVATE, MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_CLOSE, WM_CREATE, WM_LBUTTONDOWN,
+            WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_PARENTNOTIFY, WM_RBUTTONDOWN,
+            WM_SHOWWINDOW, WM_XBUTTONDOWN,
         },
     },
 };
@@ -334,13 +339,74 @@ pub(crate) fn mark_app_window(hwnd: HWND) -> Result<(), String> {
     Ok(())
 }
 
+// A non-activating popup never gets a reliable focus-loss event. Windows calls
+// the low-level hook on the installing UI thread, only while the popup is open.
+#[derive(Clone, Copy)]
+struct PopoverHook {
+    popover: HWND,
+    bubble: HWND,
+    hook: HHOOK,
+}
+
+thread_local! {
+    static POPOVER_HOOK: Cell<Option<PopoverHook>> = const { Cell::new(None) };
+}
+
+fn dismiss_on_click(button: u32, over_popover: bool, over_bubble: bool) -> bool {
+    // The bubble's context menu toggles once on release.
+    !over_popover && !(button == WM_RBUTTONDOWN && over_bubble)
+}
+
+unsafe extern "system" fn outside_click(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
+    let button = message as u32;
+    if code == HC_ACTION as i32
+        && matches!(
+            button,
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+        )
+    {
+        if let Some(windows) = POPOVER_HOOK.get() {
+            let point = (*(data as *const MSLLHOOKSTRUCT)).pt;
+            let target = GetAncestor(WindowFromPoint(point), GA_ROOT);
+            if dismiss_on_click(button, target == windows.popover, target == windows.bubble) {
+                // Let the normal Tauri close handler hide and notify the renderer.
+                PostMessageW(windows.popover, WM_CLOSE, 0, 0);
+            }
+        }
+    }
+    CallNextHookEx(null_mut(), code, message, data)
+}
+
+unsafe fn watch_outside_clicks(popover: HWND, bubble: HWND, visible: bool) {
+    if !visible {
+        if let Some(windows) = POPOVER_HOOK.take() {
+            UnhookWindowsHookEx(windows.hook);
+        }
+    } else if POPOVER_HOOK.get().is_none() {
+        let module = GetWindowLongPtrW(popover, GWLP_HINSTANCE) as _;
+        let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(outside_click), module, 0);
+        if hook.is_null() {
+            eprintln!(
+                "{}",
+                last_error("Could not watch for clicks outside quick history")
+            );
+        } else {
+            POPOVER_HOOK.set(Some(PopoverHook {
+                popover,
+                bubble,
+                hook,
+            }));
+        }
+    }
+}
+
 unsafe extern "system" fn utility_window_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
     _id: usize,
-    _data: usize,
+    bubble: usize,
 ) -> LRESULT {
     if message == WM_MOUSEACTIVATE {
         // Keep the pointer event while preserving the external editor's activation.
@@ -348,6 +414,13 @@ unsafe extern "system" fn utility_window_proc(
     }
     if message == WM_PARENTNOTIFY && wparam as u16 == WM_CREATE as u16 {
         install_child_guard(lparam as HWND, 0);
+    }
+    if bubble != 0 && matches!(message, WM_SHOWWINDOW | WM_NCDESTROY) {
+        watch_outside_clicks(
+            hwnd,
+            bubble as HWND,
+            message == WM_SHOWWINDOW && wparam != 0,
+        );
     }
     if message == WM_NCDESTROY {
         RemoveWindowSubclass(hwnd, Some(utility_window_proc), UTILITY_SUBCLASS_ID);
@@ -364,13 +437,19 @@ unsafe extern "system" fn install_child_guard(hwnd: HWND, _data: LPARAM) -> i32 
 }
 
 /// Called on Tauri's UI thread, after the WebView is created and before show.
-pub(crate) fn guard_utility_window(hwnd: HWND) -> Result<(), String> {
+pub(crate) fn guard_utility_window(hwnd: HWND, bubble: HWND) -> Result<(), String> {
     mark_app_window(hwnd)?;
     unsafe {
         if GetWindowThreadProcessId(hwnd, null_mut()) != GetCurrentThreadId() {
             return Err("Utility activation guard must run on the window's UI thread.".to_string());
         }
-        if SetWindowSubclass(hwnd, Some(utility_window_proc), UTILITY_SUBCLASS_ID, 0) == 0 {
+        if SetWindowSubclass(
+            hwnd,
+            Some(utility_window_proc),
+            UTILITY_SUBCLASS_ID,
+            bubble as usize,
+        ) == 0
+        {
             return Err(last_error("Could not protect utility window activation"));
         }
         EnumChildWindows(hwnd, Some(install_child_guard), 0);
@@ -408,6 +487,23 @@ mod tests {
         let quoted = quote_argument(OsStr::new("a b\\\"c\\")).unwrap();
         assert_eq!(String::from_utf16(&quoted).unwrap(), "\"a b\\\\\\\"c\\\\\"");
         assert!(quote_argument(OsStr::new("bad\0argument")).is_err());
+    }
+
+    #[test]
+    fn popup_dismisses_outside_clicks_except_the_bubble_toggle() {
+        for button in [
+            WM_LBUTTONDOWN,
+            WM_RBUTTONDOWN,
+            WM_MBUTTONDOWN,
+            WM_XBUTTONDOWN,
+        ] {
+            assert!(!dismiss_on_click(button, true, false));
+            assert!(dismiss_on_click(button, false, false));
+            assert_eq!(
+                dismiss_on_click(button, false, true),
+                button != WM_RBUTTONDOWN
+            );
+        }
     }
 
     #[test]
@@ -451,7 +547,7 @@ mod tests {
             };
             let child = create_child();
             assert!(!child.is_null());
-            guard_utility_window(parent).unwrap();
+            guard_utility_window(parent, null_mut()).unwrap();
             let new_child = create_child();
             assert!(!new_child.is_null());
             let marker = wide(OsStr::new("LocalDictationNativeWindow")).unwrap();

@@ -1,8 +1,3 @@
-export function PageHeader({ title, description }: { title: string; description: string }) {
-  return (
-    <div className="mb-5">
-      <h2 className="text-2xl font-semibold tracking-tight">{title}</h2>
-      <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{description}</p>
-    </div>
-  )
+export function PageHeader({ description }: { description: string }) {
+  return <p className="mb-3 max-w-[72ch] text-sm text-muted-foreground sm:mb-4">{description}</p>
 }

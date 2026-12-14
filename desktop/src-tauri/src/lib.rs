@@ -114,12 +114,14 @@ struct PopoverPlacement {
     position: WindowPoint,
     tail_x: i32,
     tail_on_top: bool,
+    hide_tail: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
 struct PopoverPlacementEvent {
     tail_x: f64,
     tail_on_top: bool,
+    hide_tail: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -322,7 +324,9 @@ fn request_timeout(request: &str) -> Result<Duration, String> {
     let envelope: serde_json::Value = serde_json::from_str(request)
         .map_err(|error| format!("Local bridge request is invalid JSON: {error}"))?;
     match envelope.get("cmd").and_then(serde_json::Value::as_str) {
-        Some("set-settings" | "retry-resources") => Ok(RESOURCE_LOAD_TIMEOUT),
+        Some("set-settings" | "retry-resources" | "list-microphones" | "delete-model") => {
+            Ok(RESOURCE_LOAD_TIMEOUT)
+        }
         Some(_) => Ok(CONTROL_TIMEOUT),
         None => Err("Local bridge request requires a string command.".to_string()),
     }
@@ -536,6 +540,34 @@ fn backend_sidecar_args() -> [&'static str; 1] {
     ["--api"]
 }
 
+// Only the managed desktop session may request removal. Never expose this to
+// the webview or the public health response.
+struct ModelToken(String);
+
+#[tauri::command]
+async fn delete_model(window: tauri::WebviewWindow, choice: String) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW_LABEL {
+        return Err("Remove models from the main window.".into());
+    }
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = current_backend_status(&app.state::<Mutex<BackendManager>>())?;
+        if !status.owned || status.status != "ready" {
+            return Err("Only the app that started dictation can remove models.".to_string());
+        }
+        let token = app.state::<ModelToken>();
+        let request = serde_json::json!({"cmd": "delete-model", "args": {"choice": choice, "token": token.0}});
+        let response = bridge_call_blocking(request.to_string())?;
+        let reply: BridgeResponse<serde_json::Value> = serde_json::from_str(&response)
+            .map_err(|_| "Could not verify model removal.".to_string())?;
+        if reply.ok && reply.data.is_some_and(|data| data["removed"] == true) {
+            Ok(())
+        } else {
+            Err(reply.error.unwrap_or_else(|| "Could not remove this model.".into()))
+        }
+    }).await.map_err(|error| error.to_string())?
+}
+
 fn choose_backend_launch_strategy(
     debug_build: bool,
     sidecar_available: bool,
@@ -652,28 +684,44 @@ fn place_popover_for_bubble(
     margin: i32,
     scale_factor: f64,
 ) -> PopoverPlacement {
-    let bubble_center_x = bubble_position.window_center(bubble_size).x;
-    let gap = (12.0 * scale_factor).round() as i32;
-    let above_bubble_y = bubble_position.y - popover_size.height - gap;
-    let below_bubble_y = bubble_position.y + bubble_size.height + gap;
+    let center = bubble_position.window_center(bubble_size);
+    let gap = (6.0 * scale_factor).round() as i32;
     let space_above = bubble_position.y - work_area.y - margin;
     let space_below = work_area.bottom() - margin - bubble_position.y - bubble_size.height;
-    let tail_on_top = space_above < popover_size.height + gap && space_below > space_above;
-    let preferred_y = if tail_on_top {
-        below_bubble_y
+    let space_left = bubble_position.x - work_area.x - margin;
+    let space_right = work_area.right() - margin - bubble_position.x - bubble_size.width;
+    // On a cramped display, preserve access to the bubble before the edge margin.
+    let vertical_gap = space_above.max(space_below) - popover_size.height;
+    let horizontal_gap = space_left.max(space_right) - popover_size.width;
+    let beside = vertical_gap < gap && horizontal_gap > vertical_gap;
+    let margin = if vertical_gap.max(horizontal_gap) < 0 {
+        0
     } else {
-        above_bubble_y
+        margin
     };
-    let preferred_x = bubble_center_x - popover_size.width + (36.0 * scale_factor).round() as i32;
-    let position = clamp_window_position(
-        WindowPoint::new(preferred_x, preferred_y),
-        work_area,
-        popover_size,
-        margin,
-    );
+    let tail_on_top = space_above < popover_size.height + gap && space_below > space_above;
+    let preferred = if beside {
+        let x = if space_left > space_right {
+            bubble_position.x - popover_size.width - gap
+        } else {
+            bubble_position.x + bubble_size.width + gap
+        };
+        WindowPoint::new(x, center.y - popover_size.height / 2)
+    } else {
+        let y = if tail_on_top {
+            bubble_position.y + bubble_size.height + gap
+        } else {
+            bubble_position.y - popover_size.height - gap
+        };
+        WindowPoint::new(
+            center.x - popover_size.width + (36.0 * scale_factor).round() as i32,
+            y,
+        )
+    };
+    let position = clamp_window_position(preferred, work_area, popover_size, margin);
     let tail_margin = (POPOVER_TAIL_SAFE_MARGIN as f64 * scale_factor).round() as i32;
     let tail_x = clamp_i32(
-        bubble_center_x - position.x,
+        center.x - position.x,
         tail_margin,
         popover_size.width - tail_margin,
     );
@@ -682,6 +730,7 @@ fn place_popover_for_bubble(
         position,
         tail_x,
         tail_on_top,
+        hide_tail: beside,
     }
 }
 
@@ -1293,7 +1342,9 @@ fn spawn_backend(
         .join("cuda")
         .to_string_lossy()
         .to_string();
+    let token = app.state::<ModelToken>();
     let environment = [
+        ("LOCAL_DICTATION_MODEL_TOKEN", token.0.as_str()),
         ("LOCAL_DICTATION_LAUNCH_ID", launch_id),
         ("LOCAL_DICTATION_OWNER_PID", owner_pid.as_str()),
         ("LOCAL_DICTATION_CUDA_DIR", cuda_directory.as_str()),
@@ -1708,15 +1759,26 @@ fn position_quick_popover(app: &tauri::AppHandle) -> Result<(), String> {
         PopoverPlacementEvent {
             tail_x: placement.tail_x as f64 / scale,
             tail_on_top: placement.tail_on_top,
+            hide_tail: placement.hide_tail,
         },
     )
     .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-fn quick_popover_show(app: tauri::AppHandle) -> Result<(), String> {
+fn quick_popover_toggle(app: tauri::AppHandle) -> Result<(), String> {
+    let popover = webview_window(&app, QUICK_POPOVER_WINDOW_LABEL)?;
+    if popover.is_visible().map_err(|error| error.to_string())? {
+        return set_window_visibility(&popover, false);
+    }
+    if !webview_window(&app, BUBBLE_WINDOW_LABEL)?
+        .is_visible()
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(());
+    }
     position_quick_popover(&app)?;
-    set_window_visibility(&webview_window(&app, QUICK_POPOVER_WINDOW_LABEL)?, true)
+    set_window_visibility(&popover, true)
 }
 
 #[tauri::command]
@@ -1804,12 +1866,6 @@ async fn pick_export_folder(
         .transpose()
 }
 
-#[cfg(windows)]
-fn guard_utility_window(window: &tauri::WebviewWindow) -> Result<(), String> {
-    let hwnd = window.hwnd().map_err(|error| error.to_string())?;
-    windows_native::guard_utility_window(hwnd.0 as _)
-}
-
 fn refresh_utility_geometry(window: &tauri::Window) {
     let app = window.app_handle();
     if window.label() == BUBBLE_WINDOW_LABEL {
@@ -1868,7 +1924,12 @@ async fn app_quit(app: tauri::AppHandle) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let main_minimized = AtomicBool::new(false);
+    let mut secret = [0u8; 32];
+    getrandom::fill(&mut secret).expect("Windows session randomness unavailable");
     let app = tauri::Builder::default()
+        .manage(ModelToken(
+            secret.iter().map(|b| format!("{b:02x}")).collect(),
+        ))
         .manage(Mutex::new(BackendManager::default()))
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             let _ = show_main_window_with_route(app, None);
@@ -1879,13 +1940,14 @@ pub fn run() {
             {
                 let main = webview_window(app.handle(), MAIN_WINDOW_LABEL)?;
                 windows_native::mark_app_window(main.hwnd()?.0 as _)?;
-                for label in [BUBBLE_WINDOW_LABEL, QUICK_POPOVER_WINDOW_LABEL] {
-                    guard_utility_window(&webview_window(app.handle(), label)?)?;
-                }
+                let bubble = webview_window(app.handle(), BUBBLE_WINDOW_LABEL)?;
+                let popover = webview_window(app.handle(), QUICK_POPOVER_WINDOW_LABEL)?;
+                let bubble_hwnd = bubble.hwnd()?.0 as _;
+                windows_native::guard_utility_window(bubble_hwnd, std::ptr::null_mut())?;
+                windows_native::guard_utility_window(popover.hwnd()?.0 as _, bubble_hwnd)?;
                 // Windows can apply its default minimum width during creation,
                 // before Tao's configured size constraints are active.
-                webview_window(app.handle(), BUBBLE_WINDOW_LABEL)?
-                    .set_size(tauri::LogicalSize::new(56.0, 56.0))?;
+                bubble.set_size(tauri::LogicalSize::new(56.0, 56.0))?;
             }
             setup_tray(app)?;
             Ok(())
@@ -1925,6 +1987,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             bridge_call,
+            delete_model,
             backend_health,
             backend_status,
             backend_start,
@@ -1934,7 +1997,7 @@ pub fn run() {
             bubble_restore,
             bubble_drag,
             bubble_hide,
-            quick_popover_show,
+            quick_popover_toggle,
             quick_popover_hide,
             current_window_visible,
             copy_transcript,
@@ -2460,29 +2523,52 @@ mod tests {
     }
 
     #[test]
+    fn compact_window_sizes_match_the_native_configuration() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let windows = config["app"]["windows"].as_array().unwrap();
+        let main = windows
+            .iter()
+            .find(|w| w["label"] == MAIN_WINDOW_LABEL)
+            .unwrap();
+        assert_eq!(main["minWidth"], 480);
+        assert_eq!(main["minHeight"], 420);
+        let popover = windows
+            .iter()
+            .find(|w| w["label"] == QUICK_POPOVER_WINDOW_LABEL)
+            .unwrap();
+        assert_eq!(popover["width"], 328);
+        assert_eq!(popover["height"], 240);
+        assert_eq!(popover["minWidth"], popover["width"]);
+        assert_eq!(popover["minHeight"], popover["height"]);
+        assert_eq!(popover["focusable"], false);
+    }
+
+    #[test]
     fn popover_placement_stays_visible_and_tail_converts_to_css_pixels() {
         let area = WorkArea::new(0, 0, 3840, 2120);
         for bubble in [WindowPoint::new(8, 1800), WindowPoint::new(3700, 1800)] {
             let placement = place_popover_for_bubble(
                 bubble,
                 WindowSize::new(112, 112),
-                WindowSize::new(820, 600),
+                WindowSize::new(656, 480),
                 area,
                 16,
                 2.0,
             );
             assert!(placement.position.x >= 16);
-            assert!(placement.position.x + 820 <= area.right() - 16);
+            assert!(placement.position.x + 656 <= area.right() - 16);
             assert!(!placement.tail_on_top);
+            assert!(!placement.hide_tail);
             let css_tail = placement.tail_x as f64 / 2.0;
-            assert!((16.0..=394.0).contains(&css_tail));
+            assert!((16.0..=312.0).contains(&css_tail));
         }
     }
 
     #[test]
     fn popover_below_bubble_points_up_and_fits_the_destination_dpi() {
         let area = WorkArea::new(-1920, 0, 1920, 1040);
-        let size = WindowSize::new(410, 300).scaled(1.5);
+        let size = WindowSize::new(328, 240).scaled(1.5);
         let placement = place_popover_for_bubble(
             WindowPoint::new(-100, 16),
             WindowSize::new(84, 84),
@@ -2491,10 +2577,42 @@ mod tests {
             16,
             1.5,
         );
-        assert_eq!(size, WindowSize::new(615, 450));
-        assert_eq!(placement.position.y, 118);
+        assert_eq!(size, WindowSize::new(492, 360));
+        assert_eq!(placement.position.y, 109);
         assert!(placement.position.x + size.width <= area.right() - 16);
         assert_eq!(placement.position.x + placement.tail_x, -58);
         assert!(placement.tail_on_top);
+        assert!(!placement.hide_tail);
+    }
+
+    #[test]
+    fn short_display_leaves_the_bubble_clear_for_a_second_right_click() {
+        let area = WorkArea::new(-1366, 0, 1366, 696);
+        let size = WindowSize::new(328, 240).scaled(1.5);
+        for x in [-1100, -250] {
+            let placement = place_popover_for_bubble(
+                WindowPoint::new(x, 306),
+                WindowSize::new(84, 84),
+                size,
+                area,
+                16,
+                1.5,
+            );
+            assert!(placement.hide_tail);
+            let point = placement.position;
+            assert!(point.x >= x + 84 + 9 || point.x + size.width + 9 <= x);
+            assert_eq!(point.y + size.height / 2, 348);
+            assert!(point.x >= area.x + 16 && point.x + size.width <= area.right() - 16);
+        }
+
+        let narrow = place_popover_for_bubble(
+            WindowPoint::new(470, 306),
+            WindowSize::new(84, 84),
+            size,
+            WorkArea::new(0, 0, 1024, 696),
+            16,
+            1.5,
+        );
+        assert!(narrow.position.x > 512 || narrow.position.x + size.width < 512);
     }
 }

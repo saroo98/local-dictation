@@ -79,7 +79,7 @@ describe('optional bundled English model', () => {
     expect(screen.getByLabelText('Device')).toHaveTextContent('Auto (CPU)')
     expect(button).toBeEnabled()
     await select('Device', /^CUDA/)
-    expect(screen.getByRole('alert')).toHaveTextContent(/Starter English.*Auto or CPU only/)
+    expect(screen.getByRole('alert')).toHaveTextContent(/Starter English.*Auto.*CPU only or AMD GPU/)
     await user.click(button)
     expect(save).not.toHaveBeenCalled()
     await select('Device', /CPU only/)
@@ -125,6 +125,41 @@ describe('optional bundled English model', () => {
   })
 })
 
+describe('AMD options', () => {
+  it('saves an installed AMD-only Turbo model and shows the AMD size', async () => {
+    const { user, select, save } = renderPages({ ...turbo, available: false, amd_available: true, amd_size_text: '600 MB' })
+    await select('Model', /Turbo Q5/)
+    const button = screen.getByRole('button', { name: 'Save changes' })
+    expect(button).toBeDisabled()
+    expect(screen.getByRole('alert')).toHaveTextContent(/Choose AMD GPU/)
+    await select('Device', /AMD GPU/)
+    expect(screen.getByLabelText('Model')).toHaveTextContent('600 MB')
+    await user.click(button)
+    expect(save).toHaveBeenCalledExactlyOnceWith({ model: turbo.tier, device_mode: 'amd' }, { recover: true })
+  })
+
+  it('explains a missing AMD download and recovers when switching back', async () => {
+    const { select } = renderPages({ ...turbo, amd_available: false })
+    await select('Model', /Turbo Q5/)
+    await select('Device', /AMD GPU/)
+    const button = screen.getByRole('button', { name: 'Save changes' })
+    expect(button).toBeDisabled()
+    expect(screen.getByRole('alert')).toHaveTextContent(/Download for AMD on Models/)
+    await select('Device', /CUDA \(NVIDIA/)
+    expect(button).toBeEnabled()
+  })
+
+  it('keeps custom CTranslate2 models off AMD even if the device was selected first', async () => {
+    const { user, select } = renderPages({ ...turbo, custom: true })
+    await select('Device', /AMD GPU/)
+    await select('Model', /Turbo Q5/)
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+    expect(screen.getByRole('alert')).toHaveTextContent(/Custom models/)
+    await user.click(screen.getByLabelText('Device'))
+    expect(await screen.findByRole('option', { name: 'AMD GPU' })).toHaveAttribute('aria-disabled', 'true')
+  })
+})
+
 describe('Turbo Q5 add-on', () => {
   it('shows the installed add-on without folder controls and uses CUDA for Auto in Persian', async () => {
     const { user, save, select } = renderPages(turbo)
@@ -147,7 +182,7 @@ describe('Turbo Q5 add-on', () => {
     await select('Model', /Turbo Q5/)
     const button = screen.getByRole('button', { name: 'Save changes' })
     expect(button).toBeDisabled()
-    expect(screen.getByRole('alert')).toHaveTextContent(/NVIDIA GPU.*all languages.*Auto or CUDA/)
+    expect(screen.getByRole('alert')).toHaveTextContent(/NVIDIA GPU.*Auto or CUDA.*AMD GPU/)
     await select('Model', /Balanced/)
     expect(button).toBeEnabled()
     expect(screen.getByLabelText('Device')).toHaveTextContent('CPU only')
