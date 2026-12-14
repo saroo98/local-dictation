@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Local Dictation",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "identifier": "com.local.dictation",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -16,8 +16,8 @@
         "title": "Local Dictation",
         "width": 1100,
         "height": 720,
-        "minWidth": 900,
-        "minHeight": 600,
+        "minWidth": 480,
+        "minHeight": 420,
         "resizable": true
       },
       {
@@ -42,10 +42,10 @@
         "label": "quick-popover",
         "url": "index.html?surface=quick-popover",
         "title": "Local Dictation Quick History",
-        "width": 410,
-        "height": 300,
-        "minWidth": 410,
-        "minHeight": 300,
+        "width": 328,
+        "height": 240,
+        "minWidth": 328,
+        "minHeight": 240,
         "resizable": false,
         "decorations": false,
         "transparent": true,
@@ -77,6 +77,7 @@
     "resources": {
       "binaries/_internal/": "_internal/",
       "../../build/cuda/": "cuda/",
+      "../../build/vulkan/": "vulkan/",
       "../../build/starter-english/": "starter-english/"
     },
     "externalBin": ["binaries/local-dictation-backend"]

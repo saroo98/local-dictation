@@ -39,6 +39,9 @@ if ($SkipBackend) {
     return
 }
 
+& $Python (Join-Path $ScriptDir "prepare-vulkan.py") --download --sidecar
+if ($LASTEXITCODE -ne 0) { throw "Vulkan worker build failed." }
+
 try {
     $PyInstallerVersion = & $Python -m PyInstaller --version
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller version check failed." }
@@ -125,6 +128,16 @@ Write-Host "Using Python: $Python"
 Write-Host "Using PyInstaller: $PyInstallerVersion"
 Write-Host "Target triple: $TargetTriple"
 
+$DirectML = Join-Path $RepoRoot "build\directml"
+if (-not (Test-Path -LiteralPath (Join-Path $DirectML "onnxruntime_directml-1.24.4.dist-info\METADATA"))) {
+    & $Python -m pip install --require-hashes --no-deps --no-compile --target $DirectML -r (Join-Path $BackendRoot "requirements-directml.txt")
+    if ($LASTEXITCODE) { throw "DirectML staging failed." }
+}
+$PreviousPythonPath = $env:PYTHONPATH
+try {
+$env:PYTHONPATH = $DirectML
+& $Python -c "import onnxruntime as o; assert o.__version__ == '1.24.4' and 'DmlExecutionProvider' in o.get_available_providers()"
+if ($LASTEXITCODE) { throw "DirectML provider missing." }
 # Skip the setuptools startup hook, PyAutoGUI's optional screenshot and
 # inspection tools and the unused AVIF codec. The app uses only hotkey().
 & $Python -m PyInstaller `
@@ -139,6 +152,7 @@ Write-Host "Target triple: $TargetTriple"
     --exclude-module pyscreeze `
     --exclude-module PIL._avif `
     --collect-data faster_whisper `
+    --add-binary "$DirectML\onnxruntime\capi\DirectML.dll;onnxruntime/capi" `
     --name local-dictation-backend `
     --icon $Icon `
     --distpath $DistDir `
@@ -149,6 +163,11 @@ Write-Host "Target triple: $TargetTriple"
 
 if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller failed; the previous sidecar will not be replaced."
+}
+} finally { $env:PYTHONPATH = $PreviousPythonPath }
+if ((Get-FileHash (Join-Path $BuiltRuntime "onnxruntime\capi\onnxruntime_pybind11_state.pyd")).Hash -ne
+    (Get-FileHash (Join-Path $DirectML "onnxruntime\capi\onnxruntime_pybind11_state.pyd")).Hash) {
+    throw "The bundled inference runtime does not match the DirectML build."
 }
 
 if (-not (Test-Path -LiteralPath $BuiltExe -PathType Leaf)) {

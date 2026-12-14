@@ -26,6 +26,7 @@ def collect(cuda):
                 add(label, path)
 
     add("Python", Path(sys.base_prefix) / "LICENSE.txt")
+    folder("ONNX Runtime DirectML", ROOT / "build/directml/onnxruntime")
     for name in ["CTranslate2", "tqdm", "Apache-2.0"]:
         label = "Tokenizers and FlatBuffers" if name == "Apache-2.0" else name
         add(label, ROOT / "scripts/licenses" / (name + ".txt"))
