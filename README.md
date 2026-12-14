@@ -87,7 +87,7 @@ Choose **Download for AMD** on the model card, then select the model and **AMD G
 
 Switch away from the active model first. Open **Models**, choose **Delete**, review the files listed in the red confirmation and choose **Delete model**. This includes the model's cached revisions, partial downloads and AMD weights. Other applications sharing the cache may need to download the files again. **Remove from list** preserves external folders and shared aliases. You can download Starter English again from Models.
 
-See the [Starter English and microphone tests](docs/windows-051.md) and the [Windows 0.5.0 verification](docs/windows-050.md) for package checks and GPU coverage. Physical AMD hardware is still unverified.
+See the [short phrase tests](docs/windows-052.md), [microphone tests](docs/windows-051.md) and [Windows 0.5.0 verification](docs/windows-050.md) for package checks and GPU coverage. Physical AMD hardware is still unverified.
 
 ### Measured performance
 

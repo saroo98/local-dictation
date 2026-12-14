@@ -1,6 +1,6 @@
 [package]
 name = "local-dictation-desktop"
-version = "0.5.1"
+version = "0.5.2"
 description = "Local Dictation desktop UI shell"
 authors = ["Local Dictation"]
 edition = "2021"

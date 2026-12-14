@@ -101,9 +101,12 @@ ONNX graphs from `starter-english/` beside the executable. The CPU worker
 limit is four. The decoder cache belongs to one window of one utterance.
 Clips longer than 24 seconds split at low-energy intervals. Each window
 goes through the speech check before recognition. If Moonshine returns empty
-after a long pause, the sidecar retries once on the concatenated, padded speech
-intervals detected by Silero. The retry preserves gain for a single phrase and
-can balance quieter follow-up phrases. Successful first passes skip the retry.
+after a pause, the sidecar asks Silero for unpadded voice intervals. It keeps
+400 ms of context around each interval at first, then 150 ms and 80 ms only
+if the previous result was empty. Overlapping context is included once.
+The sidecar skips unchanged audio and stops on the first nonempty transcript.
+It preserves gain for a single phrase and can balance quieter follow-up phrases.
+The recording view distinguishes detected speech without a transcript from silence.
 All engines can use the bundled Silero detector to recover faint speech. A fresh English
 profile with no cached Balanced model can use the starter offline. The
 model picker keeps previously registered custom names and paths.
