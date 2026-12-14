@@ -60,6 +60,7 @@ export interface AppState {
   transcribing: boolean
   waiting_for_target_click: boolean
   no_speech?: boolean
+  speech_unrecognized?: boolean
   status: AppStatus
   latestTranscript: string
   activeModel: string

@@ -194,7 +194,8 @@ export function createPythonBridge(): Bridge {
       if (cmd === 'clear-history' && lastState) {
         const historyError = lastState.history_error && lastState.error === lastState.history_error
         publish({
-            ...lastState, latestTranscript: '', waiting_for_target_click: false, history_error: '', no_speech: false,
+          ...lastState, latestTranscript: '', waiting_for_target_click: false, history_error: '',
+          no_speech: false, speech_unrecognized: false,
           error: historyError ? '' : lastState.error,
           status: lastState.status === 'paste-ready' || (lastState.status === 'error' && historyError) ? 'idle' : lastState.status,
         })

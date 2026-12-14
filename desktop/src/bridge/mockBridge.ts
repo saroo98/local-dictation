@@ -93,6 +93,7 @@ export function createMockBridge(): Bridge {
       history = []
       emit({
         ...state, latestTranscript: '', waiting_for_target_click: false,
+        no_speech: false, speech_unrecognized: false,
         status: state.status === 'paste-ready' ? 'idle' : state.status,
         history_revision: (state.history_revision ?? 0) + 1,
       })

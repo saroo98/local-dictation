@@ -81,6 +81,24 @@ describe('bridge reliability', () => {
     } finally { off() }
   })
 
+  it('clears both speech flags even if the next state read fails', async () => {
+    const previous = { ...idle, no_speech: true, speech_unrecognized: true }
+    invokeMock.mockResolvedValueOnce(JSON.stringify({ ok: true, data: previous }))
+      .mockResolvedValueOnce(JSON.stringify({ ok: true, data: [] }))
+      .mockRejectedValueOnce(new Error('Connection refused'))
+    const bridge = createPythonBridge()
+    const listener = vi.fn()
+    const off = bridge.onState(listener)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      await bridge.clearHistory()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({
+        connected: false, no_speech: false, speech_unrecognized: false, latestTranscript: '',
+      }))
+    } finally { off() }
+  })
+
   it('waits for changes from the last revision, with one bounded wait for all subscribers', async () => {
     let wake!: (response: string) => void
     invokeMock.mockResolvedValueOnce(JSON.stringify({ ok: true, data: { ...idle, state_revision: 0 } }))
@@ -257,7 +275,9 @@ describe('bridge reliability', () => {
     await vi.advanceTimersByTimeAsync(1500)
     await expect(bridge.getState()).resolves.toMatchObject({ status: 'paste-ready' })
     await bridge.clearHistory()
-    await expect(bridge.getState()).resolves.toMatchObject({ status: 'idle', latestTranscript: '', waiting_for_target_click: false })
+    await expect(bridge.getState()).resolves.toMatchObject({
+      status: 'idle', latestTranscript: '', waiting_for_target_click: false, no_speech: false, speech_unrecognized: false,
+    })
   })
 
   it('rejects unsupported browser filesystem actions and resolves custom model paths', async () => {

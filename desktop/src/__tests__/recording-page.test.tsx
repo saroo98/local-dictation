@@ -23,16 +23,19 @@ describe('recording page', () => {
     expect(input).toBeDisabled()
   })
 
-  it('distinguishes silence from a freshly copied result', async () => {
+  it.each([
+    [undefined, 'No speech detected', 'Move closer to the microphone and try again. Nothing was copied.'],
+    [true, 'Speech detected, no transcript', 'Try another phrase or a different model. Nothing was copied.'],
+  ] as const)('retains the prior result for speech_unrecognized=%s', async (unrecognized, title, guidance) => {
     const bridge = createMockBridge()
-    const state = { ...await bridge.getState(), no_speech: true, latestTranscript: 'Previous result' }
+    const state = { ...await bridge.getState(), no_speech: true, speech_unrecognized: unrecognized, latestTranscript: 'Previous result' }
     vi.spyOn(bridge, 'onState').mockImplementation((listener) => {
       listener(state)
       return () => {}
     })
     render(<BridgeContext.Provider value={bridge}><RecordingPage /></BridgeContext.Provider>)
-    expect(await screen.findByRole('status')).toHaveTextContent('No speech detected')
-    expect(screen.getByText(/nothing was copied/i)).toBeInTheDocument()
+    expect(await screen.findByRole('status')).toHaveTextContent(title)
+    expect(screen.getByText(guidance)).toBeInTheDocument()
     expect(screen.getByText('Previous result')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Start recording' })).toBeEnabled()
   })

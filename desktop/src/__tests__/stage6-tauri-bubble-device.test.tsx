@@ -177,6 +177,20 @@ describe('stage 6 device and Tauri surfaces', () => {
     expect(bridge.startRecording).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    [false, 'No speech detected. Click to try again.'],
+    [true, 'Speech detected, no transcript. Nothing was copied. Click to try again.'],
+  ] as const)('distinguishes speech from silence in the bubble (unrecognized=%s)', async (unrecognized, title) => {
+    const bridge = createBridge({
+      onState(listener) {
+        listener({ ...idleState, no_speech: true, speech_unrecognized: unrecognized })
+        return () => {}
+      },
+    })
+    renderWithBridge(<FloatingBubbleSurface />, bridge)
+    expect(await screen.findByRole('button', { name: 'Toggle recording' })).toHaveAttribute('title', title)
+  })
+
   it('explains the paste target when dictation is waiting for a click', async () => {
     const bridge = createBridge({
       onState(listener) {

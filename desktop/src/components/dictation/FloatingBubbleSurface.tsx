@@ -1,4 +1,4 @@
-import { AlertTriangle, Clipboard, Ellipsis, MicOff, Square } from 'lucide-react'
+import { AlertTriangle, Clipboard, Ellipsis, MessageSquareWarning, MicOff, Square } from 'lucide-react'
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 
 import { useBridge } from '@/bridge/bridgeContext'
@@ -37,6 +37,7 @@ function bubbleTitle(state: AppState | null) {
   if (state.transcribing) return 'Transcribing'
   if (state.recording) return 'Stop recording'
   if (state.waiting_for_target_click) return 'Click in a text field to paste. Click the bubble to record again.'
+  if (state.speech_unrecognized) return 'Speech detected, no transcript. Nothing was copied. Click to try again.'
   if (state.no_speech) return 'No speech detected. Click to try again.'
   return 'Start recording. Right-click to toggle Quick History.'
 }
@@ -51,7 +52,7 @@ export function FloatingBubbleSurface() {
   const setPositionReady = useRef<((ready: boolean) => void) | null>(null)
   const canSavePosition = !!state && state.connected !== false && !state.loading && !state.settings_error
   const status = state?.connected === false || state?.loading ? 'transcribing' : state?.status ?? 'idle'
-  const noSpeech = state?.no_speech && status === 'idle'
+  const ResultIcon = state?.speech_unrecognized ? MessageSquareWarning : state?.no_speech ? MicOff : null
   const recordingDisabled = pending || !state || Boolean(state.loading || state.transcribing) || state.recording_ready === false || state.connected === false
 
   useEffect(() => {
@@ -207,7 +208,7 @@ export function FloatingBubbleSurface() {
           iconClasses[status],
         )}
       >
-        {noSpeech ? <MicOff className="h-5 w-5" /> : <StateIcon status={status} />}
+        {status === 'idle' && ResultIcon ? <ResultIcon className="h-5 w-5" /> : <StateIcon status={status} />}
       </button>
     </main>
   )
