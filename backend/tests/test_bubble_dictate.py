@@ -466,13 +466,14 @@ class ControlBridgeTests(unittest.TestCase):
         requested = {
             **bubble_dictate.settings.DEFAULT_SETTINGS,
             "language": "Arabic",
-            "model": original_settings.get("model", "Balanced"),
             "opacity": 90,
         }
 
         try:
+            bubble_dictate.SETTINGS = dict(bubble_dictate.settings.DEFAULT_SETTINGS)
             with (
                 patch.object(bubble_dictate, 'model', object()),
+                patch.object(bubble_dictate, 'audio_stream', SimpleNamespace(active=True)),
                 patch.object(bubble_dictate.settings, "save_settings") as save_settings,
                 patch.object(bubble_dictate, "start_hotkey_listener", return_value=None) as restart_hotkey,
                 patch.object(bubble_dictate, "redraw_bubble_current_state") as redraw,
@@ -486,10 +487,7 @@ class ControlBridgeTests(unittest.TestCase):
         self.assertEqual(response["data"]["language"], "Arabic")
         self.assertEqual(response["data"]["opacity"], 90)
         save_settings.assert_called_once()
-        if response['data']['hotkey'] != original_settings['hotkey']:
-            restart_hotkey.assert_called_once_with(response['data']['hotkey'], strict=True)
-        else:
-            restart_hotkey.assert_not_called()
+        restart_hotkey.assert_not_called()
         redraw.assert_called_once()
         refresh.assert_called_once()
 
@@ -605,7 +603,7 @@ class ControlBridgeTests(unittest.TestCase):
         try:
             bubble_dictate.model_download_status = {}
             with (
-                patch.object(bubble_dictate, "download_model_for_choice", return_value="ok") as download,
+                patch.object(bubble_dictate, "_download_model_for_choice", return_value="ok") as download,
                 patch.object(bubble_dictate.threading, "Thread", ImmediateThread),
             ):
                 response = self._json_response(json.dumps({"cmd": "download-model", "args": {"choice": "Fast"}}))
@@ -640,7 +638,7 @@ class ControlBridgeTests(unittest.TestCase):
         try:
             bubble_dictate.model_download_status = {}
             with (
-                patch.object(bubble_dictate, "download_model_for_choice", side_effect=RuntimeError("network failed")),
+                patch.object(bubble_dictate, "_download_model_for_choice", side_effect=RuntimeError("network failed")),
                 patch.object(bubble_dictate.settings, "model_tier_details", side_effect=unavailable_fast_details),
                 patch.object(bubble_dictate.threading, "Thread", ImmediateThread),
             ):
@@ -912,21 +910,10 @@ class GlobalClickSuppressionTests(unittest.TestCase):
         bubble_dictate.waiting_for_target_click = True
         bubble_dictate.ignore_global_left_click_until = 0.0
 
-        started = []
-
-        class FakeThread:
-            def __init__(self, target, daemon, kwargs=None) -> None:
-                self.target = target
-                self.daemon = daemon
-                self.kwargs = kwargs
-
-            def start(self) -> None:
-                started.append((self.target, self.daemon, self.kwargs))
-
-        with patch.object(bubble_dictate, "click_is_inside_bubble", return_value=False), patch.object(
-            bubble_dictate.threading,
-            "Thread",
-            FakeThread,
+        with (
+            patch.object(bubble_dictate, "click_is_inside_bubble", return_value=False),
+            patch.object(bubble_dictate, "paste_after_transcription", None),
+            patch.object(bubble_dictate.threading, "Thread") as thread,
         ):
             bubble_dictate.on_global_mouse_click(
                 999,
@@ -934,13 +921,9 @@ class GlobalClickSuppressionTests(unittest.TestCase):
                 bubble_dictate.mouse.Button.left,
                 False,
             )
-
-        self.assertEqual(
-            started,
-            [(bubble_dictate.paste_after_target_click, True, {
-                "click_point": (999, 999), "expected_session_id": bubble_dictate.current_recording_session_id,
-            })],
-        )
+            self.assertEqual(bubble_dictate.paste_after_transcription.click_point, (999, 999))
+            self.assertTrue(thread.call_args.kwargs["daemon"])
+            thread.return_value.start.assert_called_once_with()
 
 
 class QuickHistoryPopoverBindingTests(unittest.TestCase):
@@ -1533,6 +1516,7 @@ class SettingsApplyTests(unittest.TestCase):
 class ModelLoadingDeviceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.original_settings = dict(bubble_dictate.SETTINGS)
+        bubble_dictate.SETTINGS = dict(bubble_dictate.settings.DEFAULT_SETTINGS)
         self.original_active_device = bubble_dictate.active_device
 
     def tearDown(self) -> None:

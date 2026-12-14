@@ -134,6 +134,7 @@ class SettingsTransactionTests(unittest.TestCase):
             self.assertEqual(app.SETTINGS['language'], 'English (US)')
 
     def test_failed_candidate_keeps_model_device_and_saved_configuration(self):
+        self.enterContext(patch.object(app, 'audio_stream', object()))
         initial = {**settings.DEFAULT_SETTINGS, 'device_mode': 'cpu'}
         previous = object()
         with patch.object(app, 'SETTINGS', initial), patch.object(app, 'model', previous), patch.object(app, 'active_device', 'cpu'), patch.object(app, 'loading', False), patch.object(app, 'operation_error', ''), patch.object(app, 'build_model', side_effect=RuntimeError('CUDA failed'), create=True), patch.object(app.settings, 'save_settings') as save:
@@ -142,6 +143,7 @@ class SettingsTransactionTests(unittest.TestCase):
             self.assertIs(app.model, previous)
             self.assertEqual(app.active_device, 'cpu')
             self.assertEqual(app.SETTINGS['device_mode'], 'cpu')
+            self.assertEqual(app.operation_error, '')
             self.assertFalse(app.loading)
             save.assert_not_called()
 
@@ -286,7 +288,7 @@ class PasteReliabilityTests(unittest.TestCase):
             self.assertEqual(app.latest_transcript, 'retained')
 
     def test_focus_changed_during_delay_never_injects_paste(self):
-        with patch.object(app, 'focused_editable_target', side_effect=[(100, (1,)), (200, (2,))], create=True), patch.object(app.time, 'sleep'), patch.object(app.pyperclip, 'copy'), patch.object(app.ctypes.windll.user32, 'GetClipboardSequenceNumber', return_value=10), patch.object(app.pyautogui, 'hotkey') as inject, patch.object(app, 'set_bubble'):
+        with patch.object(app, 'focused_editable_target', side_effect=[(100, (1,)), (200, (2,))], create=True), patch.object(app.time, 'sleep'), patch.object(app.pyperclip, 'copy'), patch.object(app.ctypes.windll.user32, 'GetClipboardSequenceNumber', return_value=10), patch.object(app, 'paste_keys_held', return_value=False), patch.object(app, 'send_paste_shortcut') as inject, patch.object(app, 'set_bubble'):
             self.assertFalse(app.paste_text_to_active_target('text'))
             inject.assert_not_called()
 
@@ -338,7 +340,10 @@ class ControlRecoveryTests(unittest.TestCase):
                 worker.join(1)
 
     def test_failed_initialization_retains_service_and_reports_recording_error(self):
-        with patch.object(app, 'load_model', side_effect=RuntimeError('model missing')), patch.object(app, 'model', None), patch.object(app, 'audio_stream', None), patch.object(app, 'loading', False, create=True), patch.object(app, 'operation_error', '', create=True), patch.object(app, 'log_exception'), patch.object(app, 'set_bubble'):
+        with (patch.object(app.settings, 'model_is_available_locally', return_value=False),
+              patch.object(app, 'load_model', side_effect=RuntimeError('model missing')),
+              patch.multiple(app, model=None, audio_stream=None, loading=False, operation_error=''),
+              patch.object(app, 'log_exception'), patch.object(app, 'set_bubble')):
             app.initialize_resources()
             state = app.control_state_data()
             self.assertFalse(state['loading'])

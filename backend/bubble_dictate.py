@@ -16,9 +16,11 @@ import sys
 import threading
 import time
 import traceback
+from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass
 from datetime import datetime
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence
 
@@ -98,6 +100,8 @@ from control_bridge import ControlCommandRouter
 import icons
 import settings
 import persistence
+import model_removal
+import whisper_vulkan
 from starter import StarterEnglish
 from turbo import Turbo
 import numpy as np
@@ -172,6 +176,7 @@ history_lock = threading.RLock()
 history_revision = 0
 history_write_error = ""
 settings_operation_lock = threading.Lock()
+microphone_lock = threading.Lock()
 
 root: Optional[tk.Tk] = None
 bubble: Optional[tk.Canvas] = None
@@ -212,6 +217,7 @@ BACKEND_PROTOCOL_VERSION = 4
 BACKEND_VERSION = "0.4.0-backend-manager"
 backend_owner = "not-started"
 backend_launch_id = os.environ.get('LOCAL_DICTATION_LAUNCH_ID', '')
+removal_token = os.environ.pop("LOCAL_DICTATION_MODEL_TOKEN", "")
 try:
     native_owner_pid = int(os.environ.get('LOCAL_DICTATION_OWNER_PID', '0'))
 except ValueError:
@@ -1052,17 +1058,34 @@ def control_models_data(args: dict) -> List[dict]:
     speed_choices = settings.model_choices(custom_models, order="Speed")
     accuracy_choices = settings.model_choices(custom_models, order="Accuracy")
     selected_choices = settings.model_choices(custom_models, order=order)
+    if settings.STARTER_MODEL not in selected_choices:
+        selected_choices.append(settings.STARTER_MODEL)
+    if settings.TURBO_MODEL not in selected_choices and whisper_vulkan.runtime_available():
+        selected_choices.insert(selected_choices.index("Balanced") + 1, settings.TURBO_MODEL)
 
     models = []
     for choice in selected_choices:
         details = dict(settings.model_tier_details(choice, custom_models=custom_models))
+        if not details["custom"] and choice == settings.STARTER_MODEL:
+            details["amd_available"] = details["available"]
+            details["description"] = "Offline English dictation with Moonshine Tiny on CPU or AMD DirectML."
+        elif not details["custom"] and choice in whisper_vulkan.MODELS and whisper_vulkan.runtime_available():
+            details["amd_available"] = whisper_vulkan.available(choice)
+            details["amd_size_text"] = settings.format_size(whisper_vulkan.MODELS[choice][1])
+            if details["amd_available"] and (current_settings.get("device_mode") == "amd" or not details["available"]):
+                details["cache_dir"] = str(whisper_vulkan.model_path(choice).parent)
+            if choice == settings.TURBO_MODEL:
+                details["description"] = "Whisper Turbo for NVIDIA CUDA or AMD Vulkan."
+        targets = model_removal.locations(choice, custom_models)
+        details["unregister_only"] = details["custom"] and not targets
+        details["removable"] = details["custom"] or any(path.exists() for path, _ in targets)
         if not details['available']:
             details['size_text'] = settings.MODEL_TIER_EXPECTED_SIZE_TEXT.get(choice, details['size_text'])
         details["speed_rank"] = control_model_rank(choice, speed_choices)
         details["accuracy_rank"] = control_model_rank(choice, accuracy_choices)
         with model_download_status_lock:
             status = dict(model_download_status.get(choice, {}))
-        if details["available"]:
+        if details["available"] and status.get("status") not in ("downloading", "error"):
             details["download_status"] = "installed"
             details["download_error"] = ""
         elif status.get("status"):
@@ -1087,6 +1110,153 @@ def microphone_active() -> bool:
     except Exception:
         # PortAudio can raise if the default device was unplugged.
         return False
+
+
+@cache
+def _wasapi_get_device(library: str):
+    return ctypes.CDLL(library).PaWasapi_GetIMMDevice
+
+
+def _wasapi_endpoint_id(sd, index: int) -> str:
+    # Use the same PortAudio DLL as sounddevice. Windows can assign identical names to two mics.
+    library = getattr(sd, "_libname", None)
+    if not isinstance(library, str) or not os.path.isabs(library):
+        return ""
+    device = ctypes.c_void_p()
+    try:
+        if _wasapi_get_device(library)(index, ctypes.byref(device)) or not device:
+            return ""
+        # PortAudio owns the IMMDevice pointer. The caller owns the string from IMMDevice::GetId.
+        value = ctypes.c_wchar_p()
+        get_id = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.POINTER(ctypes.c_wchar_p))(5, "GetId")
+        get_id(device, ctypes.byref(value))
+        try:
+            return value.value or ""
+        finally:
+            ctypes.windll.ole32.CoTaskMemFree(value)
+    except (OSError, AttributeError):
+        return ""
+
+
+def _microphones(sd) -> dict:
+    import hashlib
+
+    hosts = sd.query_hostapis()
+    inputs = [d for d in sd.query_devices() if d["max_input_channels"] >= config.CHANNELS]
+    # Prefer shared Windows capture over duplicate legacy driver entries.
+    priority = {"Windows WASAPI": 0, "Windows DirectSound": 1, "MME": 2}
+    inputs.sort(key=lambda d: priority.get(hosts[d["hostapi"]]["name"], 3))
+    devices = {}
+    seen = {}
+    for device in inputs:
+        name = device["name"].strip()
+        host = hosts[device["hostapi"]]["name"]
+        if not name or name in ("Microsoft Sound Mapper - Input", "Primary Sound Capture Driver"):
+            continue
+        if name in seen and seen[name][0] != host:
+            continue
+        # MME truncates long device names to 31 characters.
+        if host == "MME" and len(name) == 31 and any(n.startswith(name) and h != host for n, (h, _) in seen.items()):
+            continue
+        options = {"device": device["index"]}
+        if host == "Windows WASAPI":
+            options["extra_settings"] = sd.WasapiSettings(auto_convert=True)
+        try:
+            sd.check_input_settings(samplerate=config.SAMPLE_RATE, channels=config.CHANNELS, dtype="float32", **options)
+        except (sd.PortAudioError, ValueError):
+            continue
+        # PortAudio renumbers devices across boots and USB changes.
+        ordinal = seen.get(name, (host, 0))[1] + 1
+        seen[name] = host, ordinal
+        endpoint = _wasapi_endpoint_id(sd, device["index"]) if host == "Windows WASAPI" else ""
+        key = hashlib.sha256((endpoint or f"{host}\0{name}\0{ordinal}").encode()).hexdigest()
+        devices[key] = (name if ordinal == 1 else f"{name} ({ordinal})", options)
+    return devices
+
+
+@contextmanager
+def _microphone_driver(sd=None, *, refresh=False):
+    # WASAPI requires COM on each request thread, including subsequent switches.
+    with microphone_lock:
+        ole32 = ctypes.windll.ole32
+        initialized = ole32.CoInitializeEx(None, 0) >= 0
+        try:
+            if sd is None:
+                loaded = "sounddevice" in sys.modules
+                import sounddevice as sd
+                # PortAudio caches the input list. Only refresh with no streams open.
+                if refresh and loaded and audio_stream is None:
+                    if sd._initialized:
+                        sd._terminate()
+                    sd._initialize()
+            yield sd
+        finally:
+            if initialized:
+                ole32.CoUninitialize()
+
+
+def control_list_microphones(*, refresh: bool = False) -> list[dict[str, str]]:
+    global audio_stream, loading, operation_error
+    previous = None
+    if refresh:
+        with state_lock:
+            if loading or recording or transcribing or shutting_down:
+                raise ValueError("Cannot refresh microphones while resources are busy.")
+            loading = True
+            previous, audio_stream = audio_stream, None
+        notify_state_changed()
+    try:
+        if previous is not None:
+            _close_microphone(previous)
+            try:
+                audio_stream = _open_microphone(SETTINGS["microphone"])
+            except Exception as exc:
+                # Still return the new list so a removed microphone can be replaced.
+                operation_error = f"Recording unavailable: {exc}"
+        with _microphone_driver(refresh=refresh and previous is None) as sd:
+            return [{"id": key, "name": name} for key, (name, _) in _microphones(sd).items()]
+    finally:
+        if refresh:
+            with state_lock:
+                loading = False
+            notify_state_changed()
+
+
+def _close_microphone(stream) -> None:
+    try:
+        stream.close()
+    except Exception as exc:
+        log_exception("Microphone cleanup failed", exc)
+
+
+def _open_microphone(choice: str, sd=None, *, activate: bool = True):
+    global audio_stream
+    if audio_stream is not None and not microphone_active():
+        stale, audio_stream = audio_stream, None
+        _close_microphone(stale)
+    with _microphone_driver(sd, refresh=True) as sd:
+        options = {}
+        if choice:
+            device = _microphones(sd).get(choice)
+            if device is None:
+                raise ValueError("Selected microphone unavailable. Reconnect it and retry or choose another input.")
+            options = device[1]
+        if not activate:
+            return None
+        if shutting_down:
+            raise RuntimeError("Cannot open the microphone while shutting down.")
+        stream = sd.InputStream(samplerate=config.SAMPLE_RATE, channels=config.CHANNELS,
+                                dtype="float32", callback=audio_callback, **options)
+        try:
+            if not shutting_down:
+                stream.start()
+                if not shutting_down and stream.active:
+                    return stream
+                stream.stop()
+            raise RuntimeError("The microphone did not start. Check the input device and try again.")
+        except Exception:
+            _close_microphone(stream)
+            raise
 
 
 def notify_state_changed() -> None:
@@ -1194,7 +1364,7 @@ def control_retry_resources() -> dict:
 
 def control_set_settings(args: dict) -> dict:
     global SETTINGS, model, active_device, loading, operation_error
-    global hotkey_listener
+    global hotkey_listener, audio_stream
 
     requested = args.get("settings") if isinstance(args, dict) else None
     if not isinstance(requested, dict):
@@ -1208,6 +1378,7 @@ def control_set_settings(args: dict) -> dict:
     reserved_reload = False
     listener_prepared = False
     prepared_listener = None
+    stream_to_close = None
     try:
         previous = dict(SETTINGS)
         cleaned = settings.merge_settings(previous, requested)
@@ -1225,16 +1396,19 @@ def control_set_settings(args: dict) -> dict:
         mode = cleaned['device_mode']
         device_changed = mode != previous['device_mode'] and not (
             model is not None and (
-                mode == active_device or (mode == 'auto' and (active_device == 'cuda' or isinstance(model, StarterEnglish)))
+                mode == active_device or (mode == 'auto' and (active_device == 'cuda' or
+                    (active_device == 'cpu' and isinstance(model, StarterEnglish))))
             )
         )
         reload_needed = model_changed or device_changed or ('model' in requested and not model_ready())
-        if cleaned['model'] != previous['model'] and not settings.model_is_available_locally(cleaned['model'], custom_models=cleaned.get('custom_models')):
+        if mode != 'amd' and cleaned['model'] != previous['model'] and not settings.model_is_available_locally(cleaned['model'], custom_models=cleaned.get('custom_models')):
             raise ValueError(f"Model is not installed locally: {cleaned['model']}")
         with state_lock:
-            if loading or ((reload_needed or hotkey_changed) and (recording or transcribing)):
+            switch_microphone = cleaned["microphone"] != previous["microphone"]
+            change_resources = reload_needed or hotkey_changed or switch_microphone
+            if loading or (change_resources and (recording or transcribing or shutting_down)):
                 raise ValueError("Cannot change settings while resources are busy.")
-            if reload_needed or hotkey_changed:
+            if change_resources:
                 loading = True
                 reserved_reload = True
         candidate, device = model, active_device
@@ -1245,11 +1419,15 @@ def control_set_settings(args: dict) -> dict:
         if hotkey_changed:
             prepared_listener = start_hotkey_listener(cleaned['hotkey'], strict=True)
             listener_prepared = True
+        if switch_microphone:
+            stream_to_close = _open_microphone(cleaned["microphone"], activate=reload_needed or model_ready())
         settings.save_settings(cleaned, recover=recover)
         with state_lock:
             SETTINGS = cleaned
             model, active_device = candidate, device
-            if reload_needed:
+            if switch_microphone:
+                audio_stream, stream_to_close = stream_to_close, audio_stream
+            if reload_needed or (switch_microphone and model_ready()):
                 operation_error = "" if microphone_active() else "Recording unavailable: microphone is not initialized. Retry recording resources."
         if hotkey_changed:
             previous_listener, hotkey_listener = hotkey_listener, prepared_listener
@@ -1272,9 +1450,15 @@ def control_set_settings(args: dict) -> dict:
         return dict(cleaned)
     except Exception as exc:
         with state_lock:
-            operation_error = str(exc)
+            # The requesting control already reports failed edits. Keep a
+            # working engine usable when a candidate device or model fails.
+            if not model_ready() or not microphone_active():
+                operation_error = str(exc)
         raise
     finally:
+        # Close the old input after publication, or just the candidate on rollback.
+        if stream_to_close is not None:
+            _close_microphone(stream_to_close)
         if listener_prepared and prepared_listener is not None:
             try:
                 prepared_listener.stop()
@@ -1374,26 +1558,66 @@ def set_model_download_status(choice: str, status: str, error: str = "") -> None
         model_download_status[choice] = {"status": status, "error": error}
 
 
+def control_delete_model(args: dict) -> dict:
+    global SETTINGS
+    if not removal_token or args.get("token") != removal_token:
+        raise ValueError("Remove models from the desktop app that started this session.")
+    choice = args.get("choice")
+    if not isinstance(choice, str) or not choice:
+        raise ValueError("Choose a model to remove.")
+    if not settings_operation_lock.acquire(blocking=False):
+        raise ValueError("Wait for Settings to finish saving.")
+    try:
+        with model_download_status_lock:
+            if any(entry.get("status") == "downloading" for entry in model_download_status.values()):
+                raise ValueError("Wait for the current download to finish.")
+            with state_lock:
+                if recording or loading or transcribing:
+                    raise ValueError("Wait for dictation to finish.")
+            model_removal.remove(choice, SETTINGS)
+            custom = SETTINGS["custom_models"]
+            if settings.custom_model_source(choice, custom):
+                updated = dict(SETTINGS, custom_models=[item for item in custom if item["name"] != choice])
+                settings.save_settings(updated)
+                SETTINGS = updated
+            model_download_status.pop(choice, None)
+    finally:
+        settings_operation_lock.release()
+    notify_state_changed()
+    return {"removed": True}
+
+
 def control_download_model(args: dict) -> dict:
     choice = str(args.get("choice", "")).strip() if isinstance(args, dict) else ""
-    if choice not in settings.model_choices(SETTINGS.get("custom_models")):
-        raise ValueError("Unknown model choice.")
-    if settings.is_starter_model(choice, SETTINGS.get("custom_models")):
-        raise ValueError("Starter English is included with the app.")
-    if settings.is_turbo_model(choice, SETTINGS.get("custom_models")):
-        raise ValueError("Turbo Q5 is a separately installed local add-on.")
-
     with model_download_status_lock:
+        if type(args.get("amd", False)) is not bool:
+            raise ValueError("Invalid AMD download option.")
+        amd = args.get("amd", False)
+        custom = SETTINGS.get("custom_models")
+        starter = settings.is_starter_model(choice, custom)
+        if amd and (choice not in whisper_vulkan.MODELS or settings.custom_model_source(choice, custom)
+                    or not whisper_vulkan.runtime_available()):
+            raise ValueError("This model does not have an AMD download.")
+        if not (starter or amd) and choice not in settings.model_choices(custom):
+            raise ValueError("Unknown model choice.")
+        if starter and settings._starter_metadata() is not None:
+            raise ValueError("Starter English is included with the app.")
+        if not amd and settings.is_turbo_model(choice, custom):
+            raise ValueError("Turbo Q5 is a separately installed local add-on.")
         if model_download_status.get(choice, {}).get('status') == 'downloading':
             return {"choice": choice, "status": "downloading"}
         model_download_status[choice] = {"status": "downloading", "error": ""}
 
     def worker() -> None:
         try:
-            download_model_for_choice(
-                choice,
-                custom_models=SETTINGS.get("custom_models"),
-            )
+            if amd:
+                whisper_vulkan.download(choice)
+            elif starter:
+                import starter_assets
+                starter_assets.stage(settings.starter_model_dir(), download=True)
+            else:
+                # Admission and status are already owned by this worker.
+                _download_model_for_choice(choice, custom_models=custom)
         except Exception as exc:
             log_exception("Model download failed from local bridge", exc)
             set_model_download_status(choice, "error", str(exc))
@@ -1412,6 +1636,12 @@ def control_download_model(args: dict) -> dict:
 
 def model_path_for_choice(choice: str, *, for_open: bool = False) -> str:
     custom = SETTINGS.get("custom_models")
+    if (choice in whisper_vulkan.MODELS and not settings.custom_model_source(choice, custom)
+            and whisper_vulkan.available(choice)
+            and (SETTINGS.get("device_mode") == "amd" or not settings.model_is_available_locally(choice, custom_models=custom))):
+        return str(whisper_vulkan.model_path(choice).parent)
+    if choice not in settings.model_choices(custom):
+        raise ValueError("Unknown model choice.")
     if settings.is_starter_model(choice, custom) or settings.is_turbo_model(choice, custom):
         return str(settings.local_model_path(choice, custom))
     source = settings.custom_model_source(choice, custom)
@@ -1428,8 +1658,6 @@ def model_path_for_choice(choice: str, *, for_open: bool = False) -> str:
 
 def control_open_model_folder(args: dict) -> str:
     choice = str(args.get("choice", "")).strip() if isinstance(args, dict) else ""
-    if choice not in settings.model_choices(SETTINGS.get("custom_models")):
-        raise ValueError("Unknown model choice.")
 
     path = model_path_for_choice(choice, for_open=True)
     os.startfile(path)
@@ -1439,8 +1667,6 @@ def control_open_model_folder(args: dict) -> str:
 
 def control_copy_model_path(args: dict) -> str:
     choice = str(args.get("choice", "")).strip() if isinstance(args, dict) else ""
-    if choice not in settings.model_choices(SETTINGS.get("custom_models")):
-        raise ValueError("Unknown model choice.")
 
     path = model_path_for_choice(choice)
     pyperclip.copy(path)
@@ -1489,6 +1715,12 @@ class BubbleControlActions:
 
     def get_history(self):
         return control_history_data()
+
+    def list_microphones(self, refresh=False):
+        return control_list_microphones(refresh=refresh)
+
+    def delete_model(self, args: dict):
+        return control_delete_model(args)
 
     def list_models(self, args: dict):
         return control_models_data(args)
@@ -1846,18 +2078,25 @@ def memory_exhausted(exc: Exception) -> bool:
 
 def build_model(values: dict) -> tuple:
     settings.validate_model_language(values)
-    if settings.is_turbo_model(values.get("model"), values.get("custom_models")):
-        candidate = Turbo()
+    amd = values.get('device_mode') == 'amd'
+    if settings.is_starter_model(values.get("model"), values.get("custom_models")):
+        path = settings.local_model_path(values["model"], values.get("custom_models"))
+        if amd:
+            return StarterEnglish(path, threads=min(4, os.cpu_count() or 1), amd=True), "amd"
+        return StarterEnglish(path, threads=min(4, os.cpu_count() or 1)), "cpu"
+    if amd or settings.is_turbo_model(values.get("model"), values.get("custom_models")):
+        if amd:
+            from whisper_vulkan import Vulkan
+            candidate = Vulkan(values["model"])
+        else:
+            candidate = Turbo()
         # Check the GPU kernels before committing a model switch.
         try:
             candidate.transcribe(np.zeros(config.SAMPLE_RATE // 4, dtype=np.float32), "en", warmup=True)
         except Exception:
             candidate.close()
             raise
-        return candidate, "cuda"
-    if settings.is_starter_model(values.get("model"), values.get("custom_models")):
-        path = settings.local_model_path(values["model"], values.get("custom_models"))
-        return StarterEnglish(path, threads=min(4, os.cpu_count() or 1)), "cpu"
+        return candidate, "amd" if amd else "cuda"
     device_mode = values['device_mode']
     log(f"Loading model on device mode {device_mode}")
 
@@ -5408,35 +5647,7 @@ def initialize_resources(initial_recording: bool = False) -> None:
         elif not model_ready():
             model = load_model()
         if not shutting_down and not microphone_active():
-            if audio_stream is not None:
-                stale, audio_stream = audio_stream, None
-                try:
-                    stale.close()
-                except Exception as exc:
-                    log_exception("Inactive microphone cleanup failed", exc)
-            if sd is None:
-                import sounddevice as sd
-            if shutting_down:
-                return
-
-            stream = sd.InputStream(
-                samplerate=config.SAMPLE_RATE, channels=config.CHANNELS,
-                dtype="float32", callback=audio_callback,
-            )
-            try:
-                if shutting_down:
-                    return
-                stream.start()
-                if shutting_down:
-                    stream.stop()
-                    return
-                audio_stream = stream
-            finally:
-                if audio_stream is not stream:
-                    try:
-                        stream.close()
-                    except Exception as exc:
-                        log_exception("Microphone cleanup failed", exc)
+            audio_stream = _open_microphone(SETTINGS["microphone"], sd)
     except Exception as exc:
         log_exception("Resource initialization failed", exc)
         with state_lock:

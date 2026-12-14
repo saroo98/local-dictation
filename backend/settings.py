@@ -24,7 +24,7 @@ DEFAULT_MODEL_CHOICES = ["Fast", "Balanced", "High Accuracy"]
 OPTIONAL_MODEL_CHOICES = ["Ultra Fast English", "Compact Multilingual", "Medium Quality"]
 MODEL_CHOICES = DEFAULT_MODEL_CHOICES + OPTIONAL_MODEL_CHOICES
 MODEL_ORDER_CHOICES = ["Speed", "Accuracy"]
-DEVICE_MODE_CHOICES = ["auto", "cuda", "cpu"]
+DEVICE_MODE_CHOICES = ["auto", "cuda", "cpu", "amd"]
 THEME_CHOICES = ["Dark Mode", "Light Mode", "System"]
 FORMAT_CHOICES = ["Plain Text", "Markdown (.md)"]
 MODEL_REPO_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -100,6 +100,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "model": "Balanced",
     "model_order": "Speed",
     "device_mode": "auto",
+    "microphone": "",             # empty string selects the system default input
     "theme": "Dark Mode",
     "opacity": 96,
     "text_format": "Plain Text",
@@ -157,6 +158,10 @@ def validate_settings(values: Dict[str, Any], *, registered: Sequence[Dict[str, 
         result["model_order"] = DEFAULT_SETTINGS["model_order"]
     if result.get("device_mode") not in DEVICE_MODE_CHOICES:
         result["device_mode"] = DEFAULT_SETTINGS["device_mode"]
+    # Keep a disconnected microphone selected until it is reconnected or changed.
+    microphone = result.get("microphone")
+    if not isinstance(microphone, str) or (microphone and not re.fullmatch(r"[0-9a-f]{64}", microphone)):
+        result["microphone"] = ""
     # Preserve a saved local selection so missing files can be reported and restored.
     choice = result.get("model")
     if (
@@ -250,16 +255,18 @@ def validate_model_language(values: Dict[str, Any]) -> None:
     choice = values.get("model", "")
     custom = values.get("custom_models")
     device = values.get("device_mode", DEFAULT_SETTINGS["device_mode"])
-    if is_turbo_model(choice, custom) and device not in ("auto", "cuda"):
-        raise ValueError("Turbo Q5 requires an NVIDIA GPU. Choose Auto or CUDA, or select a different model.")
+    if device == "amd" and custom_model_source(choice, custom):
+        raise ValueError("Custom CTranslate2 models require Auto, CPU or CUDA. Choose a built-in model for AMD.")
+    if is_turbo_model(choice, custom) and device not in ("auto", "cuda", "amd"):
+        raise ValueError("Choose Auto or CUDA for NVIDIA, or AMD GPU for the Vulkan model.")
     if not is_starter_model(choice, custom):
         return
     if values.get("language", DEFAULT_SETTINGS["language"]) != "English (US)":
         raise ValueError(
             "Starter English only supports English (US). Choose a multilingual model for other languages or Auto Detect."
         )
-    if device not in ("auto", "cpu"):
-        raise ValueError("Starter English runs on CPU. Choose Auto or CPU, or select a different model.")
+    if device not in ("auto", "cpu", "amd"):
+        raise ValueError("Choose Auto or CPU for Starter English, or AMD GPU for DirectML.")
 
 
 def normalize_custom_models(value: Any, *, registered: Sequence[Dict[str, str]] = ()) -> List[Dict[str, str]]:
