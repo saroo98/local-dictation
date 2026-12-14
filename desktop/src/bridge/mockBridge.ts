@@ -29,7 +29,7 @@ export function createMockBridge(): Bridge {
   }
   let transcriptionTimer: number | undefined
   let operation = 0
-  const models = modelFixtures.map((model) => ({ ...model }))
+  const models: ModelInfo[] = modelFixtures.map((model) => ({ ...model, removable: model.available }))
   const listeners = new Set<(next: AppState) => void>()
   const health: BackendHealth = {
     version: '0.1.0-browser-mock', pid: 0, status: 'idle', protocol_version: 4,
@@ -56,6 +56,7 @@ export function createMockBridge(): Bridge {
       tier: model.name, model_name: model.name, repo_id: model.source,
       description: 'Custom faster-whisper/CTranslate2 model preview.', cache_dir: model.source,
       available: true, revision: 'custom', size_bytes: 0, size_text: 'Custom', source_type: 'custom', custom: true,
+      removable: true, unregister_only: true,
       speed_rank: 100 + index, accuracy_rank: 100 + index, download_status: 'installed', download_error: '',
     }))]
   }
@@ -79,7 +80,7 @@ export function createMockBridge(): Bridge {
       const next = copySettings({ ...settings, ...patch })
       if (!languageChoices.includes(next.language)) throw new Error('Unsupported input language.')
       if (!textFormatChoices.includes(next.text_format)) throw new Error('Unsupported text format.')
-      if (!['auto', 'cuda', 'cpu'].includes(next.device_mode)) throw new Error('Unsupported device mode.')
+      if (!['auto', 'cuda', 'cpu', 'amd'].includes(next.device_mode)) throw new Error('Unsupported device mode.')
       if (!validHotkey(next.hotkey)) throw new Error('Invalid shortcut. Use a key such as <ctrl>+<space>.')
       next.hotkey = next.hotkey.trim().toLowerCase()
       persist(next)
@@ -102,12 +103,31 @@ export function createMockBridge(): Bridge {
         ...model, download_status: model.available ? 'installed' : (model.download_status ?? 'idle'), download_error: model.download_error ?? '',
       })).sort((a, b) => order === 'Speed' ? a.speed_rank - b.speed_rank : a.accuracy_rank - b.accuracy_rank)
     },
-    async downloadModel(choice) {
+    async listMicrophones() { return [{ id: 'preview', name: 'Preview microphone' }] },
+    async deleteModel(choice) {
+      requireIdle()
+      const model = allModels().find((item) => item.tier === choice)
+      if (!model || choice === state.activeModel) throw new Error('Select another model first.')
+      if (model.custom) {
+        persist({ ...settings, custom_models: settings.custom_models.filter((item) => item.name !== choice) })
+        return
+      }
+      model.available = false
+      model.removable = false
+      if (model.amd_available) model.amd_available = false
+      model.download_status = 'idle'
+    },
+    async downloadModel(choice, amd = false) {
       const model = models.find((item) => item.tier === choice)
       if (!model) throw new Error('Unknown model: ' + choice)
-      if (model.available || model.download_status === 'downloading') return
+      if ((amd ? model.amd_available : model.available) || model.download_status === 'downloading') return
       model.download_status = 'downloading'
-      window.setTimeout(() => { model.available = true; model.download_status = 'installed' }, 1500)
+      window.setTimeout(() => {
+        if (amd) model.amd_available = true
+        else model.available = true
+        model.removable = true
+        model.download_status = 'installed'
+      }, 1500)
     },
     async openModelFolder() { throw new Error(nativeOnly) },
     async copyModelPath(choice) {

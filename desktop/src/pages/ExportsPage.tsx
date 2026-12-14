@@ -29,8 +29,8 @@ export function ExportsPage() {
 
   return (
     <div>
-      <PageHeader title="Exports" description="Export recent local transcripts through the active bridge." />
-      <div className="mb-5 flex gap-3">
+      <PageHeader description="Export the last five transcripts as plain text or Markdown." />
+      <div className="mb-4 flex flex-wrap gap-2 sm:gap-3">
         <Button type="button" disabled={disabled} onClick={() => void exportAll('txt')}>
           Export all TXT
         </Button>
@@ -38,7 +38,7 @@ export function ExportsPage() {
           Export all MD
         </Button>
       </div>
-      {path ? <p role="status" className="break-all text-sm text-muted-foreground">Last export: {path}</p> : <p className="text-sm text-muted-foreground">Export the recent transcript history as TXT or Markdown. Choose the destination in Settings.</p>}
+      {path ? <p role="status" className="wrap-anywhere text-sm text-muted-foreground">Last export: {path}</p> : <p className="text-sm text-muted-foreground">Choose a destination folder in Settings under Save Location.</p>}
     </div>
   )
 }

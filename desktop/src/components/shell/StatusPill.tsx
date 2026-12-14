@@ -12,11 +12,11 @@ const labels: Record<AppState['status'], string> = {
 }
 
 const statusClasses: Record<AppState['status'], string> = {
-  idle: 'border border-border bg-secondary text-secondary-foreground shadow-sm',
-  recording: 'border border-destructive/30 bg-destructive text-destructive-foreground shadow-sm',
-  transcribing: 'border border-primary/30 bg-primary/10 text-foreground shadow-sm',
-  'paste-ready': 'border border-primary/30 bg-primary text-primary-foreground shadow-sm',
-  error: 'border border-destructive bg-destructive text-destructive-foreground shadow-sm',
+  idle: 'border-border bg-secondary text-secondary-foreground',
+  recording: 'bg-destructive text-destructive-foreground',
+  transcribing: 'border-primary/30 bg-primary/10 text-foreground',
+  'paste-ready': 'bg-primary text-primary-foreground',
+  error: 'bg-destructive text-destructive-foreground',
 }
 
 const backendLabels: Partial<Record<BackendStatusKind, string>> = {
@@ -30,28 +30,21 @@ const backendLabels: Partial<Record<BackendStatusKind, string>> = {
 export function StatusPill() {
   const { state, backendStatus } = useRuntimeState()
 
-  if (backendStatus && backendStatus.status !== 'ready') {
-    return (
-      <Badge
-        variant="secondary"
-        className="min-w-14 justify-center border border-border bg-secondary text-secondary-foreground"
-      >
-        {backendLabels[backendStatus.status] ?? backendStatus.status}
-      </Badge>
-    )
-  }
+  const pending = backendStatus && backendStatus.status !== 'ready'
+  const disconnected = state?.connected === false
+  const status = pending || disconnected || !state || state.loading ? 'idle' : state.status
+  const label = pending
+    ? backendLabels[backendStatus.status] ?? backendStatus.status
+    : disconnected ? 'Reconnecting' : !state || state.loading ? 'Loading' : labels[status]
 
   return (
     <Badge
       variant="secondary"
       role="status"
       aria-live="polite"
-      className={cn(
-        'min-w-14 justify-center',
-        state ? statusClasses[state.connected === false ? 'idle' : state.status] : 'border border-border bg-secondary text-secondary-foreground',
-      )}
+      className={cn('min-h-6 min-w-14 justify-center px-2', statusClasses[status])}
     >
-      {state?.connected === false ? 'Reconnecting' : state?.loading ? 'Loading' : state ? labels[state.status] : 'Loading'}
+      {label}
     </Badge>
   )
 }

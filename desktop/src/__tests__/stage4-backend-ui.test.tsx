@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { Toaster } from 'sonner'
@@ -152,7 +152,8 @@ describe('stage 4 backend lifecycle UI', () => {
     await userEvent.click(retry)
     expect(bridge.startBackend).toHaveBeenCalledOnce()
     expect(bridge.restartBackend).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: 'Start recording' })).toBeEnabled()
+    // The recording subscription starts only after the backend reports ready.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start recording' })).toBeEnabled())
     expect(screen.queryByText('Try again')).not.toBeInTheDocument()
   })
 

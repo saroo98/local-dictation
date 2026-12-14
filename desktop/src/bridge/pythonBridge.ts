@@ -12,6 +12,7 @@ import type {
   Bridge,
   HistoryEntry,
   ModelInfo,
+  Microphone,
   ModelOrder,
   Settings,
 } from '@/bridge/types'
@@ -248,8 +249,14 @@ export function createPythonBridge(): Bridge {
     getModels(order: ModelOrder) {
       return callPython<ModelInfo[]>('list-models', { order })
     },
-    downloadModel(choice) {
-      return callPython<{ choice: string; status: string }>('download-model', { choice }).then(() => undefined)
+    listMicrophones(refresh = false) {
+      return callPython<Microphone[]>('list-microphones', { refresh })
+    },
+    deleteModel(choice) {
+      return invoke<void>('delete_model', { choice })
+    },
+    downloadModel(choice, amd = false) {
+      return callPython<{ choice: string; status: string }>('download-model', amd ? { choice, amd } : { choice }).then(() => undefined)
     },
     openModelFolder(choice) {
       return callPython<string>('open-model-folder', { choice }).then(() => undefined)

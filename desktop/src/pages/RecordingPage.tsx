@@ -8,6 +8,7 @@ import { useBridge } from '@/bridge/bridgeContext'
 import { useHistory } from '@/bridge/useHistory'
 import { useRuntimeState } from '@/bridge/useRuntimeState'
 import type { RouteId, RoutePageProps } from '@/app/routes'
+import { MicrophoneSelect } from '@/components/MicrophoneSelect'
 import { BubblePreview } from '@/components/dictation/BubblePreview'
 import { RecordButton } from '@/components/dictation/RecordButton'
 import { RecordingStatusCard } from '@/components/dictation/RecordingStatusCard'
@@ -76,10 +77,11 @@ export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
   }
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5">
+    <div className="@container/recording mx-auto min-w-0 max-w-5xl space-y-3 lg:space-y-4">
       {runtimeLabel !== 'Local bridge' && (
-        <PageHeader title="Recording" description="Browser review uses the mock bridge. Run inside Tauri with the Python app running for real controls." />
+        <PageHeader description="Browser preview uses simulated recordings. Open the desktop app to dictate." />
       )}
+      <MicrophoneSelect />
       {showRecordingAlert ? (
         <Alert>
           <AlertTitle>Recording needs attention</AlertTitle>
@@ -97,16 +99,16 @@ export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
           </AlertDescription>
         </Alert>
       ) : null}
-      <div className="grid gap-5 md:grid-cols-2">
-        <Card className="ld-card-shadow flex items-center justify-center">
-          <CardContent className="flex flex-col items-center gap-4 p-5 text-center lg:flex-row lg:text-left">
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-3 @min-[36rem]/recording:grid-cols-2 lg:gap-4">
+        <Card className="flex items-center justify-center border-0 bg-transparent @min-[36rem]/recording:border @min-[36rem]/recording:bg-card">
+          <CardContent className="flex items-center gap-3 p-0 @min-[36rem]/recording:p-(--panel-padding) lg:gap-4">
             <RecordButton
               state={state}
               onToggle={() => void toggleRecording()}
               disabled={recordingDisabled}
             />
-            <div>
-              <p className="font-medium">Click once to record and again to stop.</p>
+            <div className="hidden @min-[36rem]/recording:block">
+              <p className="text-sm font-medium lg:text-base">Click once to record and again to stop.</p>
               <p className="mt-1 text-sm text-muted-foreground">
                 {runtimeLabel === 'Local bridge'
                   ? 'To paste manually, copy the transcript below.'
@@ -116,8 +118,8 @@ export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
           </CardContent>
         </Card>
         {showConnection ? (
-          <Card className="ld-card-shadow flex items-center">
-            <CardContent className="space-y-3 p-5">
+          <Card className="flex items-center">
+            <CardContent className="space-y-3 pt-(--panel-padding)">
               {preparing || stopping ? (
                 <p role="status" className="font-medium">
                   {stopping ? 'Pausing dictation…' : reconnecting || state ? 'Reconnecting to dictation…' : 'Preparing dictation…'}

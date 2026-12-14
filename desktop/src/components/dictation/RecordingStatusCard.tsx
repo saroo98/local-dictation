@@ -13,17 +13,17 @@ export function RecordingStatusCard({ state, mock = false }: { state: AppState |
     status === 'recording' ? AudioLines : status === 'transcribing' ? Loader2 : status === 'paste-ready' ? ClipboardCheck : MousePointerClick
 
   return (
-    <Card className="ld-card-shadow">
-      <CardHeader>
-        <CardTitle role="status" aria-live="polite" className="flex items-center gap-2">
-          <Icon className="h-4 w-4 text-primary" strokeWidth={1.8} />
+    <Card className="wrap-anywhere">
+      <CardHeader className="pb-2 sm:pb-3">
+        <CardTitle role="status" aria-live="polite" className="flex items-center gap-2 text-sm sm:text-base">
+          <Icon className="size-4 shrink-0 text-primary" strokeWidth={1.8} />
           {state?.connected === false ? 'Disconnected' : state?.loading ? 'Loading resources' : !state ? 'Checking recording state' : noSpeech ? 'No speech detected' : status === 'paste-ready' ? 'Ready to paste' : status.charAt(0).toUpperCase() + status.slice(1)}
         </CardTitle>
         <CardDescription>
           {state?.connection_error || state?.error || description}
         </CardDescription>
       </CardHeader>
-      <CardContent className="grid grid-cols-2 gap-3 text-sm">
+      <CardContent className="grid grid-cols-2 gap-2 text-sm">
         <Info label="Model" value={state?.activeModel || 'Unavailable'} />
         <Info label="Language" value={state?.activeLanguage || 'Unavailable'} />
       </CardContent>
@@ -33,9 +33,9 @@ export function RecordingStatusCard({ state, mock = false }: { state: AppState |
 
 function Info({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl bg-secondary/60 p-3">
+    <div className="min-w-0">
       <p className="text-xs text-muted-foreground">{label}</p>
-      <p className="mt-1 font-medium">{value}</p>
+      <p className="mt-0.5 font-medium">{value}</p>
     </div>
   )
 }

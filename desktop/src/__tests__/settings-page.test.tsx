@@ -9,6 +9,26 @@ import { SettingsPage } from '@/pages/SettingsPage'
 import { ThemeProvider } from '@/theme/theme-provider'
 
 describe('settings page', () => {
+  it('keeps microphone changes pending until Save and clears the reminder on revert', async () => {
+    const user = userEvent.setup()
+    const bridge = createMockBridge()
+    bridge.listMicrophones = async () => [{ id: 'desk', name: 'Desk microphone' }]
+    const save = vi.spyOn(bridge, 'saveSettings')
+    render(<BridgeContext.Provider value={bridge}><ThemeProvider><SettingsPage /></ThemeProvider></BridgeContext.Provider>)
+    await screen.findByLabelText('Microphone')
+    const button = screen.getByRole('button', { name: 'Save changes' })
+    expect(button.parentElement).toHaveClass('sticky', 'bottom-0')
+    await chooseLatestSelectOption(user, 'Microphone', 'Desk microphone')
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
+    await chooseLatestSelectOption(user, 'Microphone', 'System default')
+    expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument()
+    await chooseLatestSelectOption(user, 'Microphone', 'Desk microphone')
+    expect(save).not.toHaveBeenCalled()
+    await user.click(button)
+    expect(save).toHaveBeenCalledExactlyOnceWith({ microphone: 'desk' }, { recover: true })
+    expect(await screen.findByText('Settings saved')).toBeInTheDocument()
+  })
+
   it('saves settings and updates theme controls live', async () => {
     const user = userEvent.setup()
     render(<App />)

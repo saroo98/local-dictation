@@ -4,9 +4,12 @@ export type ThemePreset = 'neutral' | 'green' | 'blue'
 export type AppStatus = 'idle' | 'recording' | 'transcribing' | 'paste-ready' | 'error'
 export type DownloadStatus = 'idle' | 'downloading' | 'installed' | 'error'
 export type BackendStatusKind = 'not_running' | 'starting' | 'ready' | 'unhealthy' | 'stopping' | 'error'
-export type DeviceMode = 'auto' | 'cuda' | 'cpu'
+export type DeviceMode = 'auto' | 'cuda' | 'cpu' | 'amd'
+
+export interface Microphone { id: string; name: string }
 
 export interface Settings {
+  microphone?: string
   language: string
   model: string
   model_order: ModelOrder
@@ -39,6 +42,10 @@ export interface ModelInfo {
   custom: boolean
   speed_rank: number
   accuracy_rank: number
+  amd_available?: boolean
+  amd_size_text?: string
+  removable?: boolean
+  unregister_only?: boolean
   download_status?: DownloadStatus
   download_error?: string
 }
@@ -103,7 +110,9 @@ export interface Bridge {
   clearHistory(): Promise<void>
   exportHistory(format: 'txt' | 'md'): Promise<string>
   getModels(order: ModelOrder): Promise<ModelInfo[]>
-  downloadModel(choice: string): Promise<void>
+  listMicrophones?(refresh?: boolean): Promise<Microphone[]>
+  deleteModel?(choice: string): Promise<void>
+  downloadModel(choice: string, amd?: boolean): Promise<void>
   openModelFolder(choice: string): Promise<void>
   copyModelPath(choice: string): Promise<void>
   addCustomModel(name: string, source: string): Promise<void>

@@ -1,14 +1,10 @@
 import type { ReactNode } from 'react'
 
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-
 export function SettingsSection({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <Card>
-      <CardHeader className="p-4 pb-2">
-        <CardTitle className="text-sm">{title}</CardTitle>
-      </CardHeader>
-      <CardContent className="grid gap-4 p-4 pt-2">{children}</CardContent>
-    </Card>
+    <section className="@container/section min-w-0 rounded-xl border bg-card p-3 text-card-foreground sm:p-4">
+      <h3 className="mb-3 text-sm font-semibold">{title}</h3>
+      <div className="grid min-w-0 grid-cols-1 gap-2.5 sm:gap-3">{children}</div>
+    </section>
   )
 }

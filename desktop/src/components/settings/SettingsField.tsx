@@ -14,12 +14,10 @@ export function SettingsField({
   children: ReactNode
 }) {
   return (
-    <div className="grid gap-2 md:grid-cols-[180px_1fr] md:items-center">
-      <div>
-        <Label htmlFor={id}>{label}</Label>
-        {help ? <p className="mt-1 text-xs leading-5 text-muted-foreground">{help}</p> : null}
-      </div>
-      {children}
+    <div className="grid min-w-0 grid-cols-1 items-center gap-x-3 gap-y-1 @min-[20rem]/section:grid-cols-[clamp(7rem,28%,10rem)_minmax(0,1fr)]">
+      <Label htmlFor={id} className="leading-5">{label}</Label>
+      <div className="min-w-0">{children}</div>
+      {help ? <p className="col-span-full wrap-anywhere text-xs leading-5 text-muted-foreground">{help}</p> : null}
     </div>
   )
 }

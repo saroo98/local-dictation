@@ -20,9 +20,9 @@ export async function hideBubbleWindow() {
   await invoke('bubble_hide')
 }
 
-export async function showQuickPopoverWindow() {
+export async function toggleQuickPopoverWindow() {
   if (!isTauriWindowRuntime()) return
-  await invoke('quick_popover_show')
+  await invoke('quick_popover_toggle')
 }
 
 export async function hideQuickPopoverWindow() {

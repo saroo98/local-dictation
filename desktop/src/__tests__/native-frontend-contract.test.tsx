@@ -195,7 +195,15 @@ describe('native frontend contracts with controlled native calls', () => {
       }
     })
     expect(getHistory).toHaveBeenCalledOnce()
-    expect(document.querySelector('section')).toHaveClass('top-3')
+    const panel = screen.getByRole('region', { name: 'Quick History' })
+    expect(panel).toHaveClass('top-2.5')
+    expect(panel.querySelector('svg[aria-hidden="true"].absolute')).toHaveStyle({ left: '199px' })
+    await act(async () => {
+      handlers.get('local-dictation:popover-placement')!({ payload: { tail_x: 200, tail_on_top: true, hide_tail: true } })
+    })
+    expect(panel).toHaveClass('inset-0')
+    expect(panel.querySelector('svg[aria-hidden="true"].absolute')).toBeNull()
+    expect(getHistory).toHaveBeenCalledOnce()
     await act(async () => { handlers.get('local-dictation:window-visibility')!({ payload: false }) })
     expect(screen.queryByText('Old entry')).not.toBeInTheDocument()
     await act(async () => { handlers.get('local-dictation:window-visibility')!({ payload: true }) })
