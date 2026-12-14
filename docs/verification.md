@@ -1,5 +1,27 @@
 # Implementation verification
 
+## Windows 0.5.8
+
+Verified on 14 December 2026. This summary omits account names, machine
+paths, device identities, recordings and transcript contents.
+
+- **631 tests passed** across Python (387), the frontend (206) and Rust (38).
+  An additional Rust process fixture runs through its parent test. The Python
+  device-switch test now uses a synthetic shortcut and checks that changing
+  compute devices leaves the microphone and shortcut listener alone. The
+  suite passed with both an existing profile and an isolated profile.
+- **Bubble edge.** The built browser mock passed 24 renders across eight sizes
+  from 44 to 132 physical pixels. At 44 pixels the rim had 16 alpha levels.
+  Separate hidden Windows tests checked the circular region and movement
+  flags. See [how to repeat the checks](build.md#checks).
+- **Installers.** SHA-256 comparison against staged inputs matched 1,164
+  payload files for CPU + AMD and 1,427 for NVIDIA. Each packaged speech
+  engine passed seven offline checks, including silence and noise. The
+  NVIDIA upgrade from 0.5.7 to 0.5.8 preserved settings and history and
+  reported ready for recording. Both installers are unsigned.
+- Clean installations, live game chat and final visual appearance on
+  physical displays remain unverified.
+
 ## Windows 0.4.1
 
 Verified on 13 December 2026. This summary excludes user names, profile
