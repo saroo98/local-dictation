@@ -230,7 +230,7 @@ export function FloatingBubbleSurface() {
         onLostPointerCapture={endDrag}
         onClick={handleClick}
         className={cn(
-          'grid size-full cursor-pointer touch-none place-items-center rounded-full border border-white/30 outline-none select-none hover:brightness-110 focus-visible:inset-ring-2 focus-visible:inset-ring-ring active:brightness-95 motion-safe:transition-[scale,filter] motion-safe:duration-150 motion-safe:active:scale-95',
+          'grid size-full cursor-pointer touch-none place-items-center rounded-full border-0 outline-none select-none hover:brightness-110 focus-visible:inset-ring-2 focus-visible:inset-ring-ring active:brightness-95 motion-safe:transition-[scale,filter] motion-safe:duration-150 motion-safe:active:scale-95',
           iconClasses[status],
         )}
       >

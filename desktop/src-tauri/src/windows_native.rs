@@ -13,9 +13,9 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::{
-        GetLastError, GlobalFree, HGLOBAL, HWND, LPARAM, LRESULT, NO_ERROR, RECT, WPARAM,
+        GetLastError, GlobalFree, HGLOBAL, HWND, LPARAM, LRESULT, NO_ERROR, POINT, RECT, WPARAM,
     },
-    Graphics::Gdi::{CreateEllipticRgn, DeleteObject, SetWindowRgn},
+    Graphics::Gdi::{CreatePolyPolygonRgn, DeleteObject, SetWindowRgn, WINDING},
     System::{
         DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
         JobObjects::{
@@ -447,7 +447,31 @@ pub(crate) fn shape_bubble(hwnd: HWND) -> Result<(), String> {
         if GetWindowRect(hwnd, &mut rect) == 0 {
             return Err(last_error("Could not measure bubble"));
         }
-        let region = CreateEllipticRgn(0, 0, rect.right - rect.left, rect.bottom - rect.top);
+        // SetWindowRgn clips drawing as well as input. A GDI ellipse cuts off
+        // partially covered pixels, especially at the right and bottom. Keep
+        // every pixel touched by the circle and let WebView2 blend its edge.
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if width <= 0 || height <= 0 {
+            return Err("The bubble has no drawable area.".into());
+        }
+        let radius = f64::from(height) / 2.0;
+        let mut rows = Vec::with_capacity(height as usize * 4);
+        for y in 0..height {
+            // Widest span of the circle within this one-pixel row.
+            let dy = ((f64::from(y) + 0.5 - radius).abs() - 0.5).max(0.0);
+            let span = (radius * radius - dy * dy).sqrt() * f64::from(width) / f64::from(height);
+            let left = (f64::from(width) / 2.0 - span).floor() as i32;
+            let right = width - left;
+            rows.extend([
+                POINT { x: left, y },
+                POINT { x: right, y },
+                POINT { x: right, y: y + 1 },
+                POINT { x: left, y: y + 1 },
+            ]);
+        }
+        let counts = vec![4; height as usize];
+        let region = CreatePolyPolygonRgn(rows.as_ptr(), counts.as_ptr(), height, WINDING);
         if region.is_null() {
             return Err(last_error("Could not shape bubble"));
         }
@@ -524,7 +548,7 @@ mod tests {
         };
         unsafe {
             let hwnd = CreateWindowExW(
-                WS_EX_NOACTIVATE,
+                WS_EX_NOACTIVATE | WS_EX_TOPMOST,
                 w!("STATIC"),
                 null(),
                 WS_POPUP,
@@ -538,7 +562,13 @@ mod tests {
                 null(),
             );
             assert!(!hwnd.is_null());
-            for (order, pinned, size) in [(HWND_TOPMOST, true, 44), (HWND_NOTOPMOST, false, 88)] {
+            for (order, pinned, size) in [
+                (HWND_TOPMOST, true, 44),
+                (HWND_NOTOPMOST, false, 55),
+                (HWND_TOPMOST, true, 66),
+                (HWND_NOTOPMOST, false, 77),
+                (HWND_TOPMOST, true, 88),
+            ] {
                 assert_ne!(
                     SetWindowPos(hwnd, order, 0, 0, size, size, SWP_NOACTIVATE),
                     0
@@ -547,9 +577,18 @@ mod tests {
                 raise_bubble(hwnd).unwrap();
                 let region = CreateRectRgn(0, 0, 0, 0);
                 assert_ne!(GetWindowRgn(hwnd, region), 0);
-                assert_eq!(PtInRegion(region, 0, 0), 0);
-                assert_ne!(PtInRegion(region, size / 2, size / 2), 0);
-                assert_ne!(PtInRegion(region, size / 2, size - 2), 0);
+                // Distance from the circle center to the nearest point in each
+                // pixel, in half-pixels so the odd DPI sizes are exact too.
+                let distance = |p: i32| ((2 * p + 1 - size).abs() - 1).max(0);
+                for y in 0..size {
+                    for x in 0..size {
+                        assert_eq!(
+                            PtInRegion(region, x, y) != 0,
+                            distance(x).pow(2) + distance(y).pow(2) < size * size,
+                            "pixel ({x}, {y}) in a {size}px bubble"
+                        );
+                    }
+                }
                 DeleteObject(region);
                 assert_eq!(
                     GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0,
