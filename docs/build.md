@@ -2,9 +2,11 @@
 
 [User guide](../README.md) · [Release checklist](publishing.md)
 
-Development requires Windows, Python, Node.js/npm and the Rust MSVC toolchain.
-Python 3.12 is the verified development environment. Run setup from the
-repository root.
+Use Windows x64, Python 3.12, Node.js/npm and the Rust MSVC toolchain.
+For the packaged speech engine, install Visual Studio C++ build tools with
+CMake and Ninja, and the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home#windows).
+Open a new terminal so `VULKAN_SDK` points to the installed SDK. Run setup
+from the repository root.
 
 ```powershell
 python -m venv .venv
@@ -34,17 +36,24 @@ npm run tauri:build
 The installer is created under
 `desktop/src-tauri/target/release/bundle/nsis`. Building does not install the app
 or publish a release. Keep the backend executable and its `_internal/` directory
-together with `starter-english/`. Python libraries and optional `cuda/` files
+together with `starter-english/` and `vulkan/`. Python libraries and optional `cuda/` files
 are installed once. The initial build fetches the pinned [English model](https://huggingface.co/onnx-community/moonshine-tiny-ONNX/tree/a6da1241cd305dcd64eab1edbd615f2bb9aabb95)
 and license texts, then verifies each file by length and SHA-256. Subsequent
 builds reuse verified files. Check the cache offline with
 `.\.venv\Scripts\python.exe scripts\prepare-starter.py`. Other speech models,
 user profiles and development environments are excluded.
 
+Both installers build the Vulkan worker from hash-pinned whisper.cpp sources
+using `scripts/prepare-vulkan.py`. The DirectML wheel is staged separately in
+`build/directml` because it shares its Python module name with the CPU wheel.
+The build checks the bundled extension against the staged copy. A driver is
+only needed at runtime for the requested GPU. The AMD Whisper weights are
+separate downloads and the SDK is never shipped.
+
 The build wrapper remaps compiler source paths, checks the executables and
 Python runtime files for personal build paths and keeps packaging temporary
 files in ignored `build/`. It verifies the speech executable is part of the Windows x64 bundle and stages dependency notices under `_internal`.
-For a CPU-only installer, use the same wrapper without CUDA resources.
+For the CPU and AMD installer, use the same wrapper without CUDA resources.
 
 ```powershell
 # repository root
