@@ -1757,14 +1757,21 @@ fn show_bubble_window(app: &tauri::AppHandle, target: BubblePosition) -> Result<
         .map(|point| bubble_bounds(&bubble, point, size))
         .unwrap_or_else(|| work_area_for_window(&bubble));
     let position = resolve_bubble_position(saved, area, size);
-    if current != Some(position) {
+    place_and_show_bubble(&bubble, position)
+}
+
+fn place_and_show_bubble(
+    bubble: &tauri::WebviewWindow,
+    position: WindowPoint,
+) -> Result<(), String> {
+    if bubble.outer_position().map(|p| (p.x, p.y)).ok() != Some((position.x, position.y)) {
         bubble
             .set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
                 position.x, position.y,
             )))
             .map_err(|error| error.to_string())?;
     }
-    set_window_visibility(&bubble, true)?;
+    set_window_visibility(bubble, true)?;
     #[cfg(windows)]
     windows_native::raise_bubble(bubble.hwnd().map_err(|error| error.to_string())?.0 as _)?;
     Ok(())
@@ -1778,6 +1785,38 @@ fn bubble_set_always_on_top(window: tauri::WebviewWindow, enabled: bool) -> Resu
     webview_window(window.app_handle(), BUBBLE_WINDOW_LABEL)?
         .set_always_on_top(enabled)
         .map_err(|error| error.to_string())
+}
+
+fn bubble_at_percent(screen: WorkArea, size: WindowSize, x: u8, y: u8) -> WindowPoint {
+    let offset =
+        |available: i32, percent: u8| (available.max(0) * i32::from(percent.min(100)) + 50) / 100;
+    WindowPoint::new(
+        screen.x + offset(screen.width - size.width, x),
+        screen.y + offset(screen.height - size.height, y),
+    )
+}
+
+#[tauri::command]
+fn bubble_place(window: tauri::WebviewWindow, x: Option<u8>, y: Option<u8>) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW_LABEL {
+        return Err("Move the bubble from the main window.".into());
+    }
+    let monitor = window
+        .current_monitor()
+        .map_err(|e| e.to_string())?
+        .ok_or("Could not find this display.")?;
+    let size = WindowSize::new(44, 44).scaled(monitor.scale_factor());
+    let point = match (x, y) {
+        (Some(x), Some(y)) => bubble_at_percent(screen_from_monitor(&monitor), size, x, y),
+        (None, None) => {
+            default_bubble_position(work_area_from_monitor(&monitor), size, WINDOW_SAFE_MARGIN)
+        }
+        _ => return Err("Choose both coordinates.".into()),
+    };
+    let app = window.app_handle();
+    app.manage(BubbleVisibilityChosen);
+    let bubble = webview_window(app, BUBBLE_WINDOW_LABEL)?;
+    place_and_show_bubble(&bubble, point)
 }
 
 #[tauri::command]
@@ -2095,6 +2134,7 @@ pub fn run() {
             backend_restart,
             bubble_show,
             bubble_restore,
+            bubble_place,
             bubble_set_always_on_top,
             bubble_drag,
             bubble_hide,
@@ -2635,6 +2675,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn placement_preview_reaches_edges_and_center_on_negative_origin_scaled_screens() {
+        let display = WorkArea::new(-2560, -300, 2560, 1440);
+        let size = WindowSize::new(66, 66);
+        assert_eq!(
+            bubble_at_percent(display, size, 0, 0),
+            WindowPoint::new(-2560, -300)
+        );
+        assert_eq!(
+            bubble_at_percent(display, size, 50, 50),
+            WindowPoint::new(-1313, 387)
+        );
+        assert_eq!(
+            bubble_at_percent(display, size, 100, 100),
+            WindowPoint::new(-66, 1074)
+        );
+        assert_eq!(
+            default_bubble_position(WorkArea::new(-2560, -300, 2560, 1368), size, 16),
+            WindowPoint::new(-82, 986)
+        );
     }
 
     #[test]

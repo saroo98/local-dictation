@@ -65,6 +65,11 @@ export async function quitTauriApp() {
   await invoke('app_quit')
 }
 
+export async function placeBubbleWindow(position?: { x: number; y: number }) {
+  if (!isTauriWindowRuntime()) return
+  await invoke('bubble_place', position ?? { x: null, y: null })
+}
+
 export async function restoreBubbleWindow() {
   if (!isTauriWindowRuntime()) return
   await invoke('bubble_restore')
