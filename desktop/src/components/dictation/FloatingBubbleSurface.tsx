@@ -7,7 +7,6 @@ import { toast } from 'sonner'
 import type { AppState } from '@/bridge/types'
 import { cn } from '@/lib/cn'
 import {
-  isTauriWindowRuntime,
   observeWindowVisibility,
   showMainWindow,
   moveBubbleWindow,
@@ -237,9 +236,7 @@ export function FloatingBubbleSurface() {
         onClick={handleClick}
         className={cn(
           'group grid size-full cursor-pointer touch-none place-items-center border-0 outline-none select-none hover:brightness-110 active:brightness-95 motion-safe:transition-[filter] motion-safe:duration-150',
-          // Windows clips the solid fill. A second curved edge or a shrinking
-          // button would expose the webview backing along the native outline.
-          !isTauriWindowRuntime() && 'rounded-full',
+          'bubble-disc',
           state?.paused ? 'bg-slate-600 text-white' : iconClasses[status],
         )}
       >

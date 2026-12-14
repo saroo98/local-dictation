@@ -2746,8 +2746,8 @@ mod tests {
         }
         assert_eq!(bubble["alwaysOnTop"], true);
         assert_eq!(bubble["focusable"], false);
-        assert_eq!(bubble["transparent"], false);
-        assert_eq!(bubble["backgroundColor"], "#6250C8");
+        assert_eq!(bubble["transparent"], true);
+        assert_eq!(bubble["backgroundColor"], serde_json::json!([0, 0, 0, 0]));
         let popover = windows
             .iter()
             .find(|w| w["label"] == QUICK_POPOVER_WINDOW_LABEL)

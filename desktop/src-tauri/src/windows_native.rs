@@ -38,10 +38,10 @@ use windows_sys::Win32::{
             CallNextHookEx, EnumChildWindows, GetAncestor, GetWindowLongPtrW, GetWindowRect,
             GetWindowThreadProcessId, PostMessageW, RemovePropW, SetPropW, SetWindowPos,
             SetWindowsHookExW, UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, GWLP_HINSTANCE,
-            HC_ACTION, HHOOK, HWND_TOP, MA_NOACTIVATE, MSLLHOOKSTRUCT, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, WH_MOUSE_LL, WM_CLOSE, WM_CREATE, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
-            WM_MOUSEACTIVATE, WM_NCDESTROY, WM_PARENTNOTIFY, WM_RBUTTONDOWN, WM_SHOWWINDOW,
-            WM_XBUTTONDOWN,
+            HC_ACTION, HHOOK, HWND_TOP, MA_NOACTIVATE, MSLLHOOKSTRUCT, SWP_NOACTIVATE,
+            SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE, WH_MOUSE_LL, WINDOWPOS, WM_CLOSE, WM_CREATE,
+            WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_PARENTNOTIFY,
+            WM_RBUTTONDOWN, WM_SHOWWINDOW, WM_WINDOWPOSCHANGING, WM_XBUTTONDOWN,
         },
     },
 };
@@ -416,6 +416,14 @@ unsafe extern "system" fn utility_window_proc(
         // Keep the pointer event while preserving the external editor's activation.
         return MA_NOACTIVATE as LRESULT;
     }
+    if message == WM_WINDOWPOSCHANGING && bubble == 0 && GetAncestor(hwnd, GA_ROOT) == hwnd {
+        // Do not copy a stale backing surface under the translucent rim on
+        // move or DPI change. Leave the child webview and popover alone.
+        let pos = &mut *(lparam as *mut WINDOWPOS);
+        if pos.flags & (SWP_NOMOVE | SWP_NOSIZE) != (SWP_NOMOVE | SWP_NOSIZE) {
+            pos.flags |= SWP_NOCOPYBITS;
+        }
+    }
     if message == WM_PARENTNOTIFY && wparam as u16 == WM_CREATE as u16 {
         install_child_guard(lparam as HWND, 0);
     }
@@ -447,9 +455,8 @@ pub(crate) fn shape_bubble(hwnd: HWND) -> Result<(), String> {
         if GetWindowRect(hwnd, &mut rect) == 0 {
             return Err(last_error("Could not measure bubble"));
         }
-        // This is the only circular clip for both paint and input. Sample at
-        // pixel centers so opposite edges match, including at fractional DPI.
-        // The WebView paints solid color all the way through this region.
+        // Keep the hit region symmetric at fractional DPI. The webview fades
+        // to zero inside this boundary, so the binary clip never cuts the rim.
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
         if width <= 0 || height <= 0 {
@@ -693,6 +700,20 @@ mod tests {
             assert!(!new_child.is_null());
             let marker = wide(OsStr::new("LocalDictationNativeWindow")).unwrap();
             assert_eq!(GetPropW(parent, marker.as_ptr()) as usize, 1);
+            for (hwnd, flags, discard) in [
+                (parent, SWP_NOSIZE, true),
+                (parent, SWP_NOMOVE, true),
+                (parent, SWP_NOSIZE | SWP_NOMOVE, false),
+                (child, SWP_NOSIZE, false),
+            ] {
+                let mut pos = WINDOWPOS {
+                    hwnd,
+                    flags,
+                    ..Default::default()
+                };
+                SendMessageW(hwnd, WM_WINDOWPOSCHANGING, 0, (&mut pos as *mut _) as isize);
+                assert_eq!(pos.flags & SWP_NOCOPYBITS != 0, discard);
+            }
             assert_eq!(
                 SendMessageW(parent, WM_MOUSEACTIVATE, parent as usize, 0),
                 MA_NOACTIVATE as isize
