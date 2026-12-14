@@ -173,6 +173,7 @@ state_changed = threading.Condition()
 state_revision = 0
 recording_action_lock = threading.Lock()
 log_write_lock = threading.RLock()
+_api_logs: dict[Path, RotatingFileHandler] = {}
 loading = False
 operation_error = ""
 history_lock = threading.RLock()
@@ -238,6 +239,10 @@ recording_callback_frames = 0
 recording_first_audio_monotonic: Optional[float] = None
 recording_last_audio_monotonic: Optional[float] = None
 recording_status_events: List[str] = []
+recording_adc_start: Optional[float] = None
+recording_adc_end: Optional[float] = None
+# Only the transcription worker may wait for an in-flight microphone packet.
+pending_tail: Optional[tuple[float, List[np.ndarray], threading.Event]] = None
 
 
 @dataclass(frozen=True)
@@ -289,15 +294,24 @@ def format_log_line(
 
 def append_text(path: Path, text: str) -> None:
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        is_session = path.name.startswith('dictation_') and path.name != 'dictation_debug.log'
         with log_write_lock:
-            handler = RotatingFileHandler(path, maxBytes=config.SESSION_LOG_MAX_BYTES if is_session else config.LOG_MAX_BYTES,
-                                          backupCount=1 if is_session else config.LOG_BACKUP_COUNT, encoding='utf-8')
+            # Keep only the two resident logs open. Each emit still flushes and checks rotation.
+            resident = backend_owner == "api" and session_log_file is not None and path in (config.LOG_FILE, session_log_file)
+            handler = _api_logs.get(path) if resident else None
+            if handler is None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                is_session = path.name.startswith('dictation_') and path.name != 'dictation_debug.log'
+                handler = RotatingFileHandler(
+                    path, maxBytes=config.SESSION_LOG_MAX_BYTES if is_session else config.LOG_MAX_BYTES,
+                    backupCount=1 if is_session else config.LOG_BACKUP_COUNT, encoding="utf-8",
+                )
+                if resident:
+                    _api_logs[path] = handler
             try:
                 handler.emit(logging.LogRecord('dictation', logging.INFO, '', 0, text.rstrip('\n'), (), None))
             finally:
-                handler.close()
+                if not resident:
+                    handler.close()
     except Exception:
         pass
 
@@ -1294,18 +1308,29 @@ def _open_microphone(choice: str, sd=None, *, activate: bool = True):
             return None
         if shutting_down:
             raise RuntimeError("Cannot open the microphone while shutting down.")
-        stream = sd.InputStream(samplerate=config.SAMPLE_RATE, channels=config.CHANNELS,
-                                dtype="float32", callback=audio_callback, **options)
+        options = dict(options, samplerate=config.SAMPLE_RATE, channels=config.CHANNELS,
+                       dtype="float32", callback=audio_callback)
+
+        def open_stream(**buffer):
+            stream = sd.InputStream(**options, **buffer)
+            try:
+                if not shutting_down:
+                    stream.start()
+                    if not shutting_down and stream.active:
+                        return stream
+                    stream.stop()
+                raise RuntimeError("The microphone did not start. Check the input device and try again.")
+            except Exception:
+                _close_microphone(stream)
+                raise
+
         try:
-            if not shutting_down:
-                stream.start()
-                if not shutting_down and stream.active:
-                    return stream
-                stream.stop()
-            raise RuntimeError("The microphone did not start. Check the input device and try again.")
-        except Exception:
-            _close_microphone(stream)
-            raise
+            return open_stream(latency="low")
+        except (sd.PortAudioError, ValueError):
+            # Some drivers reject smaller buffers only when the stream starts.
+            if shutting_down:
+                raise
+            return open_stream()
 
 
 def notify_state_changed() -> None:
@@ -2360,17 +2385,52 @@ def recording_stop_diagnostic_summary(
 # Audio
 # ---------------------------------------------------------------------
 
+def _stream_time() -> Optional[float]:
+    # PortAudio stream time and inputBufferAdcTime share a clock. Wall time does not.
+    try:
+        value = audio_stream.time
+        return value if isinstance(value, (int, float)) and math.isfinite(value) and value > 0 else None
+    except Exception:
+        return None
+
+
 def audio_callback(indata, frames, time_info, status) -> None:
     global recording_callback_chunks, recording_callback_frames
     global recording_first_audio_monotonic, recording_last_audio_monotonic
+    global recording_adc_start, recording_adc_end, pending_tail
 
     meters.feed(indata)
-    if not recording:
+    if not recording and pending_tail is None:
         return
 
     with state_lock:
+        adc = getattr(time_info, "inputBufferAdcTime", 0)
+        now = getattr(time_info, "currentTime", 0)
+        timed = 0 < adc < now and frames - 1 <= (now - adc) * config.SAMPLE_RATE <= config.SAMPLE_RATE // 4
         if not recording:
+            # Only accept contiguous driver packets captured before Stop.
+            if pending_tail is not None:
+                cutoff, chunks, done = pending_tail
+                if timed and not status and abs(adc - recording_adc_end) * config.SAMPLE_RATE < 0.5:
+                    remaining = round((cutoff - adc) * config.SAMPLE_RATE)
+                    if remaining > 0:
+                        chunks.append(indata[:remaining].copy())
+                    if remaining > frames:
+                        recording_adc_end = adc + frames / config.SAMPLE_RATE
+                        return
+                pending_tail = None
+                done.set()
             return
+        if timed and not audio_chunks and recording_adc_start is not None and abs(now - recording_adc_start) > 0.25:
+            # Some drivers report unrelated clocks. Fall back to whole packets.
+            recording_adc_start = None
+        recording_adc_end = adc + frames / config.SAMPLE_RATE if timed and not status else None
+        if timed and not audio_chunks and recording_adc_start is not None and adc < recording_adc_start:
+            skip = round((recording_adc_start - adc) * config.SAMPLE_RATE)
+            if skip >= frames:
+                return
+            indata = indata[skip:]
+            frames -= skip
         audio_chunks.append(indata.copy())
         recording_callback_chunks += 1
         recording_callback_frames += frames
@@ -2543,7 +2603,7 @@ def start_recording(source: str = "unknown") -> bool:
     global recording_started_monotonic, recording_callback_chunks
     global recording_callback_frames, recording_first_audio_monotonic
     global recording_last_audio_monotonic, recording_status_events
-    global operation_error
+    global recording_adc_start, recording_adc_end, operation_error
 
     with state_lock:
         if recording or transcribing or loading or shutting_down:
@@ -2555,6 +2615,8 @@ def start_recording(source: str = "unknown") -> bool:
         recording_session_counter += 1
         current_recording_session_id = recording_session_counter
         recording_started_monotonic = time.monotonic()
+        recording_adc_start = _stream_time()
+        recording_adc_end = None
         recording_callback_chunks = 0
         recording_callback_frames = 0
         recording_first_audio_monotonic = None
@@ -2577,7 +2639,7 @@ def start_recording(source: str = "unknown") -> bool:
 
 
 def stop_recording(reason: str = "unknown") -> None:
-    global recording, transcribing, audio_chunks, audio_stream, operation_error
+    global recording, transcribing, audio_chunks, audio_stream, operation_error, pending_tail
 
     with state_lock:
         if not recording:
@@ -2586,6 +2648,10 @@ def stop_recording(reason: str = "unknown") -> None:
         recording = False
         transcribing = True
         chunks, audio_chunks = audio_chunks, []
+        if chunks and recording_adc_end is not None and recording_adc_start is not None:
+            cutoff = _stream_time()
+            if cutoff is not None and 0 < round((cutoff - recording_adc_end) * config.SAMPLE_RATE) <= config.SAMPLE_RATE // 50:
+                pending_tail = (cutoff, chunks, threading.Event())
         session_id = current_recording_session_id
         started_at = recording_started_monotonic
         callback_chunks = recording_callback_chunks
@@ -2633,7 +2699,7 @@ def stop_recording(reason: str = "unknown") -> None:
 
 def process_recording(chunks: List[np.ndarray], session_id: int, *, allow_paste: bool = True) -> None:
     global transcribing, latest_transcript, latest_transcript_at, waiting_for_target_click, no_speech
-    global speech_unrecognized
+    global speech_unrecognized, pending_tail
     global paste_after_transcription, operation_error, history_write_error, pending_clipboard_sequence
     global pending_clipboard_retry
     initial = None
@@ -2641,12 +2707,17 @@ def process_recording(chunks: List[np.ndarray], session_id: int, *, allow_paste:
         if current_recording_session_id != session_id:
             chunks.clear()
             return
+        tail = pending_tail
         if chunks and allow_paste and not paste_after_transcription:
             initial = paste_after_transcription = PasteTarget(session_id)
     if initial and config.AUTO_PASTE_WHEN_EDITABLE:
         start_target_lookup(initial)
     diagnostics = {}
     try:
+        if tail is not None and not tail[2].wait(timeout=0.020):
+            with state_lock:
+                if pending_tail is tail:
+                    pending_tail = None
         if chunks:
             audio = np.concatenate(chunks, axis=0)
             chunks.clear()
@@ -5812,6 +5883,10 @@ def main(initial_action: str = "run-app") -> None:
         if audio_stream is not None:
             audio_stream.stop()
             audio_stream.close()
+        with log_write_lock:
+            for handler in _api_logs.values():
+                handler.close()
+            _api_logs.clear()
         release_single_instance_lock()
 
 

@@ -153,6 +153,25 @@ class MicrophoneTests(unittest.TestCase):
         self.choose(self.selected)
         self.sd.InputStream.assert_called_once()
 
+    def test_low_latency_rejection_retries_driver_default_on_the_same_input(self):
+        stream = Mock(active=True)
+        self.sd.InputStream.side_effect = [OSError("buffer unsupported"), stream]
+        self.choose(self.selected)
+        low, default = [call.kwargs.copy() for call in self.sd.InputStream.call_args_list]
+        self.assertEqual(low.pop("latency"), "low")
+        self.assertEqual(low, default)
+        self.assertEqual(default["device"], 3)
+        self.assertIs(app.audio_stream, stream)
+
+    def test_failed_low_latency_start_closes_stream_before_retry(self):
+        rejected, fallback = Mock(), Mock(active=True)
+        rejected.start.side_effect = self.sd.PortAudioError("unsupported latency")
+        fallback.start.side_effect = lambda: rejected.close.assert_called_once()
+        self.sd.InputStream.side_effect = [rejected, fallback]
+        self.choose(self.selected)
+        self.assertIs(app.audio_stream, fallback)
+        fallback.close.assert_not_called()
+
     def test_system_default_uses_driver_default_without_an_explicit_device(self):
         app.SETTINGS["microphone"] = self.selected
         self.sd.query_devices.return_value = []
@@ -243,9 +262,13 @@ class MicrophoneTests(unittest.TestCase):
     def test_failed_start_rolls_back_combined_model_and_device_changes(self):
         app.build_model.return_value = object(), "cuda"
         new = self.sd.InputStream.return_value
+        low = Mock()
+        low.start.side_effect = OSError("microphone in use")
+        self.sd.InputStream.side_effect = [low, new]
         new.start.side_effect = OSError("microphone in use")
         with self.assertRaisesRegex(OSError, "microphone in use"):
             self.choose(self.selected, device_mode="cuda")
+        low.close.assert_called_once()
         new.close.assert_called_once()
         self.old.close.assert_not_called()
         self.assertIs(app.audio_stream, self.old)

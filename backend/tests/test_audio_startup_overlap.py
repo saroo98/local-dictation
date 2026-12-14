@@ -16,7 +16,7 @@ class AudioStartupTests(unittest.TestCase):
         self.enterContext(patch.object(app, "log_exception"))
         self.available = self.enterContext(patch.object(app.settings, "model_is_available_locally", return_value=True))
         self.load = self.enterContext(patch.object(app, "load_model"))
-        self.audio = Mock()
+        self.audio = Mock(PortAudioError=ValueError)
         self.driver = Mock(return_value=self.audio)
         original = builtins.__import__
 

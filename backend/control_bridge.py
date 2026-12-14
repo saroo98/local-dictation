@@ -103,6 +103,9 @@ class ControlCommandRouter:
         return "error"
 
     def _handle_json_command(self, command: str, args: dict[str, Any]) -> str:
+        if command in {"start-recording", "stop-recording", "toggle-recording"}:
+            return self._run(command, lambda: self.actions.recording_action(command))
+
         no_arg_actions: dict[str, Callable[[], object]] = {
             "health": self.actions.health,
             "backend-owner": self.actions.backend_owner,
@@ -149,8 +152,6 @@ class ControlCommandRouter:
             return self._run(command, no_arg_actions[command])
         if command in arg_actions:
             return self._run(command, lambda: arg_actions[command](args))
-        if command in {"start-recording", "stop-recording", "toggle-recording"}:
-            return self._run(command, lambda: self.actions.recording_action(command))
         return self._json_error(f"Unknown command: {command}")
 
     def _run(self, command: str, action: Callable[[], object]) -> str:
