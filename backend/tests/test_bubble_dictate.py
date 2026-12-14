@@ -548,6 +548,19 @@ class ControlBridgeTests(unittest.TestCase):
         self.assertTrue(toggle["ok"])
         self.assertEqual([call[0] for call in calls], [0, 0, 0])
 
+    def test_clear_history_rejects_a_stale_confirmation(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "history.json"
+            path.write_text('[{"text":"new"}]', encoding="utf-8")
+            with patch.object(bubble_dictate.config, "TRANSCRIPT_HISTORY_FILE", path), patch.object(bubble_dictate, "history_revision", 3):
+                for revision in (2, True, "3"):
+                    result = self._json_response(json.dumps({"cmd": "clear-history", "args": {"expected_revision": revision}}))
+                    self.assertFalse(result["ok"])
+                    self.assertEqual(json.loads(path.read_text()), [{"text": "new"}])
+                result = self._json_response(json.dumps({"cmd": "clear-history", "args": {"expected_revision": 3}}))
+                self.assertTrue(result["ok"])
+                self.assertEqual(json.loads(path.read_text()), [])
+
     def test_json_control_clear_history_writes_empty_history_file(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             history_path = Path(temp_dir) / "history.json"

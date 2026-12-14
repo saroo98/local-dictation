@@ -9,5 +9,11 @@ export function formatTime(value: string | null) {
     hour: 'numeric',
     minute: '2-digit',
   })
-  return timeFormatter.format(date)
+  const time = timeFormatter.format(date)
+  const today = new Date()
+  if (date.toDateString() === today.toDateString()) return time
+  const day = date.toLocaleDateString(undefined, {
+    month: 'short', day: 'numeric', year: date.getFullYear() === today.getFullYear() ? undefined : 'numeric',
+  })
+  return `${day} · ${time}`
 }

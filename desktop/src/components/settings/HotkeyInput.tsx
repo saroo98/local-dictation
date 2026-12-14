@@ -1,11 +1,20 @@
 import { Input } from '@/components/ui/input'
 import type { KeyboardEvent } from 'react'
 
+function displayHotkey(value: string) {
+  return value.split('+').map((key) => {
+    const name = key.replace(/[<>]/g, '').replaceAll('_', ' ')
+    return name === 'cmd' ? 'Win' : name.replace(/\b\w/g, (letter) => letter.toUpperCase())
+  }).join(' + ')
+}
+
 export function HotkeyInput({ value, onChange, disabled = false }: { value: string; onChange: (value: string) => void; disabled?: boolean }) {
   return (
     <Input
       id="hotkey"
-      value={value}
+      value={displayHotkey(value)}
+      placeholder="No shortcut"
+      readOnly
       disabled={disabled}
       onFocus={(event) => event.currentTarget.select()}
       onKeyDown={(event) => {
@@ -15,7 +24,6 @@ export function HotkeyInput({ value, onChange, disabled = false }: { value: stri
           if (nextHotkey !== 'keep-current') onChange(nextHotkey)
         }
       }}
-      onChange={(event) => onChange(event.target.value)}
     />
   )
 }

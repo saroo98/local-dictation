@@ -1,5 +1,4 @@
 import type { useAppNavigation } from '@/app/useAppNavigation'
-import { isTauriRuntime } from '@/bridge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/cn'
 
@@ -30,7 +29,7 @@ export function Sidebar({ navigation }: SidebarProps) {
               type="button"
               variant="ghost"
               className={cn(
-                'h-12 w-full flex-col gap-1 rounded-lg px-0 text-xs hover:bg-secondary hover:text-foreground expanded:h-10 expanded:flex-row expanded:justify-start expanded:gap-3 expanded:px-3 expanded:text-sm',
+                'h-12 w-full flex-col gap-1 rounded-lg px-0 text-[0.8125rem] hover:bg-secondary hover:text-foreground expanded:h-10 expanded:flex-row expanded:justify-start expanded:gap-3 expanded:px-3 expanded:text-sm',
                 active && 'bg-primary/10 font-semibold text-primary hover:bg-primary/10 hover:text-primary',
               )}
               onClick={() => navigation.setActiveRouteId(route.id)}
@@ -42,12 +41,6 @@ export function Sidebar({ navigation }: SidebarProps) {
           )
         })}
       </nav>
-
-      <p className="mx-2 mt-auto hidden pt-6 text-xs leading-5 text-muted-foreground expanded:block [@media(max-height:34rem)]:hidden">
-        {isTauriRuntime()
-          ? 'Right-click the bubble for recent transcripts. Use the tray menu to quit.'
-          : 'Offline speech recognition. Browser preview uses simulated data.'}
-      </p>
     </aside>
   )
 }

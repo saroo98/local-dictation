@@ -1,4 +1,4 @@
-import { AlertTriangle, Clipboard, Ellipsis, MicOff, Square } from 'lucide-react'
+import { AlertTriangle, Clipboard, Ellipsis, MessageSquareWarning, AudioLines, Square } from 'lucide-react'
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 
 import { useBridge } from '@/bridge/bridgeContext'
@@ -9,7 +9,7 @@ import { cn } from '@/lib/cn'
 import {
   observeWindowVisibility,
   showMainWindow,
-  startBubbleDrag,
+  moveBubbleWindow,
   toggleQuickPopoverWindow,
   watchCurrentWindowMoved,
   type TauriWindowPosition,
@@ -37,6 +37,7 @@ function bubbleTitle(state: AppState | null) {
   if (state.transcribing) return 'Transcribing'
   if (state.recording) return 'Stop recording'
   if (state.waiting_for_target_click) return 'Click in a text field to paste. Click the bubble to record again.'
+  if (state.speech_unrecognized) return 'Speech detected, no transcript. Nothing was copied. Click to try again.'
   if (state.no_speech) return 'No speech detected. Click to try again.'
   return 'Start recording. Right-click to toggle Quick History.'
 }
@@ -46,12 +47,21 @@ export function FloatingBubbleSurface() {
   const { state } = useRuntimeState()
   const [pending, setPending] = useState(false)
   const actionPending = useRef(false)
-  const pointerStart = useRef<{ x: number; y: number } | null>(null)
+  const pointerStart = useRef<{ x: number; y: number; id: number } | null>(null)
+  const dragFrame = useRef<number | null>(null)
   const dragStarted = useRef(false)
   const setPositionReady = useRef<((ready: boolean) => void) | null>(null)
   const canSavePosition = !!state && state.connected !== false && !state.loading && !state.settings_error
   const status = state?.connected === false || state?.loading ? 'transcribing' : state?.status ?? 'idle'
-  const noSpeech = state?.no_speech && status === 'idle'
+  const ResultIcon = state?.speech_unrecognized ? MessageSquareWarning : state?.no_speech ? AudioLines : null
+  const [expired, setExpired] = useState(false)
+  const showResult = status === 'idle' && !!ResultIcon
+  if (!showResult && expired) setExpired(false)
+  useEffect(() => {
+    if (!showResult) return
+    const timer = window.setTimeout(() => setExpired(true), 3500)
+    return () => window.clearTimeout(timer)
+  }, [showResult])
   const recordingDisabled = pending || !state || Boolean(state.loading || state.transcribing) || state.recording_ready === false || state.connected === false
 
   useEffect(() => {
@@ -150,32 +160,48 @@ export function FloatingBubbleSurface() {
     }
   }
 
+  useEffect(() => () => {
+    if (dragFrame.current !== null) window.cancelAnimationFrame(dragFrame.current)
+  }, [])
+
   function beginDrag(event: PointerEvent<HTMLButtonElement>) {
-    if (event.button !== 0) return
+    if (event.button !== 0 || event.isPrimary === false) return
     event.currentTarget.setPointerCapture(event.pointerId)
-    pointerStart.current = { x: event.clientX, y: event.clientY }
-    // Native dragging can consume pointer-up and click. Each new press starts fresh.
+    pointerStart.current = { x: event.clientX, y: event.clientY, id: event.pointerId }
     dragStarted.current = false
   }
 
-  async function maybeDrag(event: PointerEvent<HTMLButtonElement>) {
-    if (!pointerStart.current || dragStarted.current || event.buttons !== 1) return
-    const grip = pointerStart.current
-    const deltaX = event.clientX - grip.x
-    const deltaY = event.clientY - grip.y
-    if (Math.hypot(deltaX, deltaY) < 5) return
-
-    dragStarted.current = true
-    pointerStart.current = null
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
-    try {
-      await startBubbleDrag(grip)
-    } catch {
+  function move(grip: { x: number; y: number }, raise: boolean) {
+    void moveBubbleWindow({ x: grip.x, y: grip.y }, raise).catch(() => {
+      if (pointerStart.current === grip) pointerStart.current = null
       toast.error('Could not move the bubble')
+    })
+  }
+
+  function maybeDrag(event: PointerEvent<HTMLButtonElement>) {
+    const grip = pointerStart.current
+    if (!grip || grip.id !== event.pointerId || event.buttons !== 1) return
+    if (!dragStarted.current) {
+      if (Math.hypot(event.clientX - grip.x, event.clientY - grip.y) < 5) return
+      dragStarted.current = true
+      move(grip, true)
+    } else if (dragFrame.current === null) {
+      // One native cursor read per frame, including when crossing a DPI boundary.
+      dragFrame.current = window.requestAnimationFrame(() => {
+        dragFrame.current = null
+        if (pointerStart.current === grip) move(grip, false)
+      })
     }
   }
 
-  function endDrag() {
+  function endDrag(event: PointerEvent<HTMLButtonElement>) {
+    const grip = pointerStart.current
+    if (!grip || grip.id !== event.pointerId) return
+    if (dragFrame.current !== null) {
+      window.cancelAnimationFrame(dragFrame.current)
+      dragFrame.current = null
+    }
+    if (dragStarted.current && event.type === 'pointerup') move(grip, false)
     pointerStart.current = null
   }
 
@@ -198,16 +224,17 @@ export function FloatingBubbleSurface() {
         aria-busy={pending || Boolean(state?.loading || state?.transcribing)}
         title={bubbleTitle(state)}
         onPointerDown={beginDrag}
-        onPointerMove={(event) => void maybeDrag(event)}
+        onPointerMove={maybeDrag}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
+        onLostPointerCapture={endDrag}
         onClick={handleClick}
         className={cn(
-          'grid size-11 cursor-pointer touch-none place-items-center rounded-full border border-white/30 outline-none select-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background active:brightness-95 motion-safe:transition-[scale,filter] motion-safe:duration-150 motion-safe:active:scale-95',
+          'grid size-full cursor-pointer touch-none place-items-center rounded-full border-0 outline-none select-none hover:brightness-110 focus-visible:inset-ring-2 focus-visible:inset-ring-ring active:brightness-95 motion-safe:transition-[scale,filter] motion-safe:duration-150 motion-safe:active:scale-95',
           iconClasses[status],
         )}
       >
-        {noSpeech ? <MicOff className="h-5 w-5" /> : <StateIcon status={status} />}
+        {showResult && !expired && ResultIcon ? <ResultIcon className="h-5 w-5" /> : <StateIcon status={status} />}
       </button>
     </main>
   )

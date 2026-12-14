@@ -30,6 +30,9 @@ class ControlActions(Protocol):
     def list_microphones(self, refresh: bool) -> object:
         ...
 
+    def microphone_levels(self, args: dict) -> object:
+        ...
+
     def delete_model(self, args: dict) -> object:
         ...
 
@@ -45,7 +48,7 @@ class ControlActions(Protocol):
     def recording_action(self, command: str) -> object:
         ...
 
-    def clear_history(self) -> object:
+    def clear_history(self, expected_revision: int | None = None) -> object:
         ...
 
     def export_history(self, args: dict) -> object:
@@ -100,6 +103,9 @@ class ControlCommandRouter:
         return "error"
 
     def _handle_json_command(self, command: str, args: dict[str, Any]) -> str:
+        if command in {"start-recording", "stop-recording", "toggle-recording"}:
+            return self._run(command, lambda: self.actions.recording_action(command))
+
         no_arg_actions: dict[str, Callable[[], object]] = {
             "health": self.actions.health,
             "backend-owner": self.actions.backend_owner,
@@ -120,11 +126,18 @@ class ControlCommandRouter:
             "shutdown-owned-backend": self.actions.shutdown_owned_backend,
         }
 
+        if command == "clear-history" and "expected_revision" in args:
+            expected = args["expected_revision"]
+            if type(expected) is not int or expected < 0:
+                return self._json_error("Invalid history revision.")
+            return self._run(command, lambda: self.actions.clear_history(expected))
         if command == "list-microphones":
             refresh = args.get("refresh", False)
             if type(refresh) is not bool:
                 return self._json_error("refresh must be a boolean.")
             return self._run(command, lambda: self.actions.list_microphones(refresh))
+        if command == "microphone-levels":
+            return self._run(command, lambda: self.actions.microphone_levels(args))
         if command == "delete-model":
             return self._run(command, lambda: self.actions.delete_model(args))
         if command == "get-state":
@@ -139,8 +152,6 @@ class ControlCommandRouter:
             return self._run(command, no_arg_actions[command])
         if command in arg_actions:
             return self._run(command, lambda: arg_actions[command](args))
-        if command in {"start-recording", "stop-recording", "toggle-recording"}:
-            return self._run(command, lambda: self.actions.recording_action(command))
         return self._json_error(f"Unknown command: {command}")
 
     def _run(self, command: str, action: Callable[[], object]) -> str:

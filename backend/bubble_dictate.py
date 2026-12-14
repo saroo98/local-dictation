@@ -101,6 +101,7 @@ import icons
 import settings
 import persistence
 import model_removal
+from mic_levels import MicLevels
 import whisper_vulkan
 from starter import StarterEnglish
 from turbo import Turbo
@@ -157,6 +158,7 @@ class PasteTarget:
 recording = False
 transcribing = False
 no_speech = False
+speech_unrecognized = False
 waiting_for_target_click = False
 paste_after_transcription: Optional[PasteTarget] = None
 pending_clipboard_sequence: Optional[int] = None
@@ -164,12 +166,14 @@ pending_clipboard_retry = False
 
 audio_chunks: List[np.ndarray] = []
 latest_transcript: Optional[str] = None
+latest_transcript_at: Optional[str] = None
 
 state_lock = threading.Lock()
 state_changed = threading.Condition()
 state_revision = 0
 recording_action_lock = threading.Lock()
 log_write_lock = threading.RLock()
+_api_logs: dict[Path, RotatingFileHandler] = {}
 loading = False
 operation_error = ""
 history_lock = threading.RLock()
@@ -235,6 +239,10 @@ recording_callback_frames = 0
 recording_first_audio_monotonic: Optional[float] = None
 recording_last_audio_monotonic: Optional[float] = None
 recording_status_events: List[str] = []
+recording_adc_start: Optional[float] = None
+recording_adc_end: Optional[float] = None
+# Only the transcription worker may wait for an in-flight microphone packet.
+pending_tail: Optional[tuple[float, List[np.ndarray], threading.Event]] = None
 
 
 @dataclass(frozen=True)
@@ -286,15 +294,24 @@ def format_log_line(
 
 def append_text(path: Path, text: str) -> None:
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        is_session = path.name.startswith('dictation_') and path.name != 'dictation_debug.log'
         with log_write_lock:
-            handler = RotatingFileHandler(path, maxBytes=config.SESSION_LOG_MAX_BYTES if is_session else config.LOG_MAX_BYTES,
-                                          backupCount=1 if is_session else config.LOG_BACKUP_COUNT, encoding='utf-8')
+            # Keep only the two resident logs open. Each emit still flushes and checks rotation.
+            resident = backend_owner == "api" and session_log_file is not None and path in (config.LOG_FILE, session_log_file)
+            handler = _api_logs.get(path) if resident else None
+            if handler is None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                is_session = path.name.startswith('dictation_') and path.name != 'dictation_debug.log'
+                handler = RotatingFileHandler(
+                    path, maxBytes=config.SESSION_LOG_MAX_BYTES if is_session else config.LOG_MAX_BYTES,
+                    backupCount=1 if is_session else config.LOG_BACKUP_COUNT, encoding="utf-8",
+                )
+                if resident:
+                    _api_logs[path] = handler
             try:
                 handler.emit(logging.LogRecord('dictation', logging.INFO, '', 0, text.rstrip('\n'), (), None))
             finally:
-                handler.close()
+                if not resident:
+                    handler.close()
     except Exception:
         pass
 
@@ -1177,10 +1194,14 @@ def _microphones(sd) -> dict:
 @contextmanager
 def _microphone_driver(sd=None, *, refresh=False):
     # WASAPI requires COM on each request thread, including subsequent switches.
+    global meter_devices
     with microphone_lock:
         ole32 = ctypes.windll.ole32
         initialized = ole32.CoInitializeEx(None, 0) >= 0
         try:
+            if refresh:
+                meters.close()
+                meter_devices = None
             if sd is None:
                 loaded = "sounddevice" in sys.modules
                 import sounddevice as sd
@@ -1195,8 +1216,47 @@ def _microphone_driver(sd=None, *, refresh=False):
                 ole32.CoUninitialize()
 
 
+def _expire_meters() -> None:
+    with _microphone_driver():
+        meters.expire()
+
+
+meters = MicLevels(_expire_meters)
+meter_devices = None
+
+
+def _close_meters() -> None:
+    if meters.monitoring:
+        with _microphone_driver():
+            meters.close()
+
+
+def _meter_scale(peak: float) -> float:
+    # Map -72 to 0 dBFS to the full bar so quiet speech remains visible.
+    return min(1.0, max(0.0, 1 + 20 * math.log10(peak) / 72)) if peak > 0 else 0.0
+
+
+def control_microphone_levels(args: dict) -> dict[str, float]:
+    global meter_devices
+    if not removal_token or args.get("token") != removal_token:
+        raise ValueError("Only the managing desktop can monitor microphones.")
+    if type(args.get("all")) is not bool:
+        raise ValueError("all must be a boolean.")
+    if args["all"] and not (loading or shutting_down or recording or transcribing):
+        with _microphone_driver() as sd:
+            if not (loading or shutting_down or recording or transcribing):
+                if meter_devices is None:
+                    meter_devices = _microphones(sd)
+                selected = SETTINGS["microphone"] if microphone_active() else None
+                levels = meters.poll(sd, meter_devices, selected)
+                return {key: _meter_scale(peak) for key, peak in levels.items()}
+    _close_meters()
+    peak = meters.current() if audio_stream is not None and not shutting_down else None
+    return {"selected": _meter_scale(peak)} if peak is not None else {}
+
+
 def control_list_microphones(*, refresh: bool = False) -> list[dict[str, str]]:
-    global audio_stream, loading, operation_error
+    global audio_stream, loading, operation_error, meter_devices
     previous = None
     if refresh:
         with state_lock:
@@ -1214,7 +1274,8 @@ def control_list_microphones(*, refresh: bool = False) -> list[dict[str, str]]:
                 # Still return the new list so a removed microphone can be replaced.
                 operation_error = f"Recording unavailable: {exc}"
         with _microphone_driver(refresh=refresh and previous is None) as sd:
-            return [{"id": key, "name": name} for key, (name, _) in _microphones(sd).items()]
+            meter_devices = _microphones(sd)
+            return [{"id": key, "name": name} for key, (name, _) in meter_devices.items()]
     finally:
         if refresh:
             with state_lock:
@@ -1227,6 +1288,8 @@ def _close_microphone(stream) -> None:
         stream.close()
     except Exception as exc:
         log_exception("Microphone cleanup failed", exc)
+    finally:
+        meters.reset()
 
 
 def _open_microphone(choice: str, sd=None, *, activate: bool = True):
@@ -1245,18 +1308,29 @@ def _open_microphone(choice: str, sd=None, *, activate: bool = True):
             return None
         if shutting_down:
             raise RuntimeError("Cannot open the microphone while shutting down.")
-        stream = sd.InputStream(samplerate=config.SAMPLE_RATE, channels=config.CHANNELS,
-                                dtype="float32", callback=audio_callback, **options)
+        options = dict(options, samplerate=config.SAMPLE_RATE, channels=config.CHANNELS,
+                       dtype="float32", callback=audio_callback)
+
+        def open_stream(**buffer):
+            stream = sd.InputStream(**options, **buffer)
+            try:
+                if not shutting_down:
+                    stream.start()
+                    if not shutting_down and stream.active:
+                        return stream
+                    stream.stop()
+                raise RuntimeError("The microphone did not start. Check the input device and try again.")
+            except Exception:
+                _close_microphone(stream)
+                raise
+
         try:
-            if not shutting_down:
-                stream.start()
-                if not shutting_down and stream.active:
-                    return stream
-                stream.stop()
-            raise RuntimeError("The microphone did not start. Check the input device and try again.")
-        except Exception:
-            _close_microphone(stream)
-            raise
+            return open_stream(latency="low")
+        except (sd.PortAudioError, ValueError):
+            # Some drivers reject smaller buffers only when the stream starts.
+            if shutting_down:
+                raise
+            return open_stream()
 
 
 def notify_state_changed() -> None:
@@ -1277,7 +1351,9 @@ def control_state_data(*, include_transcript: bool = True, after_revision: int |
         is_transcribing = transcribing
         is_waiting = waiting_for_target_click
         last_was_empty = no_speech
+        unrecognized = speech_unrecognized
         transcript = latest_transcript if include_transcript else None
+        transcript_at = latest_transcript_at if transcript else None
         is_loading = loading
         ready = is_recording or (not is_loading and model_ready() and microphone_active())
         error = " ".join(filter(None, (operation_error, history_write_error)))
@@ -1292,12 +1368,14 @@ def control_state_data(*, include_transcript: bool = True, after_revision: int |
         "transcribing": is_transcribing,
         "waiting_for_target_click": is_waiting,
         "no_speech": last_was_empty,
+        "speech_unrecognized": unrecognized,
         "status": "error" if error and not (is_recording or is_transcribing or is_waiting) else control_state_status(
             is_recording=is_recording,
             is_transcribing=is_transcribing,
             is_waiting=is_waiting,
         ),
         "latestTranscript": transcript or "",
+        "latestTranscriptAt": transcript_at,
         "loading": is_loading,
         "error": error,
         "recording_ready": ready,
@@ -1507,18 +1585,24 @@ def control_schedule_recording_action(command: str) -> dict:
         return {"accepted": True, "state": control_state_data()}
 
 
-def control_clear_history() -> List[dict]:
+def control_clear_history(expected_revision: int | None = None) -> List[dict]:
+    global latest_transcript_at
     global history_revision, history_write_error, latest_transcript, waiting_for_target_click, no_speech
+    global speech_unrecognized
     global current_recording_session_id, operation_error, pending_clipboard_sequence
     global paste_after_transcription, pending_clipboard_retry
     history_path = config.TRANSCRIPT_HISTORY_FILE
     with history_lock:
+        if expected_revision is not None and expected_revision != history_revision:
+            raise ValueError("History changed. Review the latest transcripts before clearing.")
         persistence.atomic_write_json(history_path, [], recover=True)
         with state_lock:
             history_revision += 1
             history_write_error = ""
             latest_transcript = None
+            latest_transcript_at = None
             no_speech = False
+            speech_unrecognized = False
             waiting_for_target_click = False
             paste_after_transcription = None
             pending_clipboard_sequence = None
@@ -1719,6 +1803,9 @@ class BubbleControlActions:
     def list_microphones(self, refresh=False):
         return control_list_microphones(refresh=refresh)
 
+    def microphone_levels(self, args: dict):
+        return control_microphone_levels(args)
+
     def delete_model(self, args: dict):
         return control_delete_model(args)
 
@@ -1734,8 +1821,8 @@ class BubbleControlActions:
     def recording_action(self, command: str):
         return control_schedule_recording_action(command)
 
-    def clear_history(self):
-        return control_clear_history()
+    def clear_history(self, expected_revision=None):
+        return control_clear_history(expected_revision)
 
     def export_history(self, args: dict):
         return control_export_history(args)
@@ -2298,16 +2385,52 @@ def recording_stop_diagnostic_summary(
 # Audio
 # ---------------------------------------------------------------------
 
+def _stream_time() -> Optional[float]:
+    # PortAudio stream time and inputBufferAdcTime share a clock. Wall time does not.
+    try:
+        value = audio_stream.time
+        return value if isinstance(value, (int, float)) and math.isfinite(value) and value > 0 else None
+    except Exception:
+        return None
+
+
 def audio_callback(indata, frames, time_info, status) -> None:
     global recording_callback_chunks, recording_callback_frames
     global recording_first_audio_monotonic, recording_last_audio_monotonic
+    global recording_adc_start, recording_adc_end, pending_tail
 
-    if not recording:
+    meters.feed(indata)
+    if not recording and pending_tail is None:
         return
 
     with state_lock:
+        adc = getattr(time_info, "inputBufferAdcTime", 0)
+        now = getattr(time_info, "currentTime", 0)
+        timed = 0 < adc < now and frames - 1 <= (now - adc) * config.SAMPLE_RATE <= config.SAMPLE_RATE // 4
         if not recording:
+            # Only accept contiguous driver packets captured before Stop.
+            if pending_tail is not None:
+                cutoff, chunks, done = pending_tail
+                if timed and not status and abs(adc - recording_adc_end) * config.SAMPLE_RATE < 0.5:
+                    remaining = round((cutoff - adc) * config.SAMPLE_RATE)
+                    if remaining > 0:
+                        chunks.append(indata[:remaining].copy())
+                    if remaining > frames:
+                        recording_adc_end = adc + frames / config.SAMPLE_RATE
+                        return
+                pending_tail = None
+                done.set()
             return
+        if timed and not audio_chunks and recording_adc_start is not None and abs(now - recording_adc_start) > 0.25:
+            # Some drivers report unrelated clocks. Fall back to whole packets.
+            recording_adc_start = None
+        recording_adc_end = adc + frames / config.SAMPLE_RATE if timed and not status else None
+        if timed and not audio_chunks and recording_adc_start is not None and adc < recording_adc_start:
+            skip = round((recording_adc_start - adc) * config.SAMPLE_RATE)
+            if skip >= frames:
+                return
+            indata = indata[skip:]
+            frames -= skip
         audio_chunks.append(indata.copy())
         recording_callback_chunks += 1
         recording_callback_frames += frames
@@ -2358,7 +2481,7 @@ def prepare_speech(audio: np.ndarray) -> Optional[np.ndarray]:
     return None
 
 
-def transcribe_audio(audio: np.ndarray) -> str:
+def transcribe_audio(audio: np.ndarray, *, diagnostics=None) -> str:
     global model, active_device
     if model is None:
         raise RuntimeError("Model is not loaded.")
@@ -2377,7 +2500,7 @@ def transcribe_audio(audio: np.ndarray) -> str:
 
     current = model
     if isinstance(current, StarterEnglish):
-        return current.transcribe(audio, prepare_speech)
+        return current.transcribe(audio, prepare_speech, log=log, diagnostics=diagnostics)
     audio = prepare_speech(audio)
     if audio is None:
         log("Audio too quiet; ignoring.")
@@ -2474,12 +2597,13 @@ def decode_transcript(loaded_model: WhisperModel, audio: np.ndarray) -> str:
 
 def start_recording(source: str = "unknown") -> bool:
     global recording, audio_chunks, waiting_for_target_click, no_speech
+    global speech_unrecognized
     global paste_after_transcription, pending_clipboard_sequence, pending_clipboard_retry
     global recording_session_counter, current_recording_session_id
     global recording_started_monotonic, recording_callback_chunks
     global recording_callback_frames, recording_first_audio_monotonic
     global recording_last_audio_monotonic, recording_status_events
-    global operation_error
+    global recording_adc_start, recording_adc_end, operation_error
 
     with state_lock:
         if recording or transcribing or loading or shutting_down:
@@ -2491,6 +2615,8 @@ def start_recording(source: str = "unknown") -> bool:
         recording_session_counter += 1
         current_recording_session_id = recording_session_counter
         recording_started_monotonic = time.monotonic()
+        recording_adc_start = _stream_time()
+        recording_adc_end = None
         recording_callback_chunks = 0
         recording_callback_frames = 0
         recording_first_audio_monotonic = None
@@ -2499,6 +2625,7 @@ def start_recording(source: str = "unknown") -> bool:
         audio_chunks = []
         operation_error = ""
         no_speech = False
+        speech_unrecognized = False
         waiting_for_target_click = False
         paste_after_transcription = None
         pending_clipboard_sequence = None
@@ -2512,7 +2639,7 @@ def start_recording(source: str = "unknown") -> bool:
 
 
 def stop_recording(reason: str = "unknown") -> None:
-    global recording, transcribing, audio_chunks, audio_stream, operation_error
+    global recording, transcribing, audio_chunks, audio_stream, operation_error, pending_tail
 
     with state_lock:
         if not recording:
@@ -2521,6 +2648,10 @@ def stop_recording(reason: str = "unknown") -> None:
         recording = False
         transcribing = True
         chunks, audio_chunks = audio_chunks, []
+        if chunks and recording_adc_end is not None and recording_adc_start is not None:
+            cutoff = _stream_time()
+            if cutoff is not None and 0 < round((cutoff - recording_adc_end) * config.SAMPLE_RATE) <= config.SAMPLE_RATE // 50:
+                pending_tail = (cutoff, chunks, threading.Event())
         session_id = current_recording_session_id
         started_at = recording_started_monotonic
         callback_chunks = recording_callback_chunks
@@ -2567,7 +2698,8 @@ def stop_recording(reason: str = "unknown") -> None:
 
 
 def process_recording(chunks: List[np.ndarray], session_id: int, *, allow_paste: bool = True) -> None:
-    global transcribing, latest_transcript, waiting_for_target_click, no_speech
+    global transcribing, latest_transcript, latest_transcript_at, waiting_for_target_click, no_speech
+    global speech_unrecognized, pending_tail
     global paste_after_transcription, operation_error, history_write_error, pending_clipboard_sequence
     global pending_clipboard_retry
     initial = None
@@ -2575,15 +2707,21 @@ def process_recording(chunks: List[np.ndarray], session_id: int, *, allow_paste:
         if current_recording_session_id != session_id:
             chunks.clear()
             return
+        tail = pending_tail
         if chunks and allow_paste and not paste_after_transcription:
             initial = paste_after_transcription = PasteTarget(session_id)
     if initial and config.AUTO_PASTE_WHEN_EDITABLE:
         start_target_lookup(initial)
+    diagnostics = {}
     try:
+        if tail is not None and not tail[2].wait(timeout=0.020):
+            with state_lock:
+                if pending_tail is tail:
+                    pending_tail = None
         if chunks:
             audio = np.concatenate(chunks, axis=0)
             chunks.clear()
-            text = transcribe_audio(audio)
+            text = transcribe_audio(audio, diagnostics=diagnostics)
             del audio
         else:
             text = ''
@@ -2613,11 +2751,13 @@ def process_recording(chunks: List[np.ndarray], session_id: int, *, allow_paste:
                 return
             transcribing = False
             no_speech = not text
+            speech_unrecognized = not text and diagnostics.get("speech_detected", False)
             if not text or not allow_paste:
                 paste_after_transcription = None
             waiting_for_target_click = False
             if text:
                 latest_transcript = text
+                latest_transcript_at = datetime.now().isoformat(timespec="seconds")
         if text and config.SAVE_TRANSCRIPT_HISTORY:
             try:
                 add_transcript_to_history(text)
@@ -5301,6 +5441,7 @@ def shutdown_now() -> None:
     stop_tray_icon()
 
     try:
+        _close_meters()
         if audio_stream is not None:
             audio_stream.stop()
     except Exception:
@@ -5738,9 +5879,14 @@ def main(initial_action: str = "run-app") -> None:
 
         stop_tray_icon()
 
+        _close_meters()
         if audio_stream is not None:
             audio_stream.stop()
             audio_stream.close()
+        with log_write_lock:
+            for handler in _api_logs.values():
+                handler.close()
+            _api_logs.clear()
         release_single_instance_lock()
 
 
@@ -5764,8 +5910,11 @@ def transcribe_wav(source: Path) -> Path:
     audio = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768
     del data
     model = load_model()
-    text = transcribe_audio(audio)
+    diagnostics = {}
+    text = transcribe_audio(audio, diagnostics=diagnostics)
     if not text:
+        if diagnostics.get("speech_detected"):
+            raise ValueError("Speech detected, but no transcript could be produced.")
         raise ValueError("No speech detected.")
     if config.ENABLE_TEXT_CLEANUP:
         text = clean_transcript_text(text, language=effective_language(),

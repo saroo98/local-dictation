@@ -31,12 +31,13 @@ export function ModelCard({
   const unregisterOnly = Boolean(model.unregister_only || (local && model.custom))
   const downloading = model.download_status === 'downloading'
   const downloadFailed = model.download_status === 'error'
-  const deletionDisabled = disabled || selected || removalBlocked || downloading
-  const downloadLabel = model.available ? 'Installed' : downloading && !separateAmd ? 'Downloading...' : 'Download'
+  const deletionDisabled = disabled || removalBlocked || downloading
+  const downloadLabel = downloading && !separateAmd ? 'Downloading...' : 'Download'
   const missingFolder = local && !localTier && !model.available
   const installed = model.available || (separateAmd && model.amd_available)
   let statusLabel = 'Not installed'
   if (downloading) statusLabel = 'Downloading'
+  else if (selected && installed) statusLabel = 'In use'
   else if (model.available) statusLabel = 'Installed'
   else if (installed) statusLabel = 'AMD only'
   else if (missingFolder) statusLabel = 'Folder unavailable'
@@ -49,33 +50,37 @@ export function ModelCard({
 
   return (
     <Card data-testid="model-card" className="flex flex-col">
-      <CardHeader>
+      <CardHeader className="pb-2">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0 wrap-anywhere">
             <CardTitle>{model.tier}{(!local || model.available) && ` (${model.size_text})`}</CardTitle>
-            {!local && <CardDescription>{model.model_name}</CardDescription>}
           </div>
           <Badge variant="outline" className={statusClass}>
             {statusLabel}
           </Badge>
         </div>
       </CardHeader>
-      <CardContent className="flex flex-1 flex-col gap-3 text-sm wrap-anywhere">
+      <CardContent className="flex flex-1 flex-col gap-2 text-sm wrap-anywhere">
         <p className="text-muted-foreground">
           {missingFolder ? 'Reconnect the drive or restore the missing model files, then check folders again.' : model.description}
         </p>
         {downloadFailed ? <p role="alert" className="text-destructive">{model.download_error || 'Download failed.'}</p> : null}
-        {localTier === 'Starter English' && <p>Choose English (US) in Settings. Use Auto or CPU, or choose AMD on compatible hardware.</p>}
-        {localTier === 'Turbo Q5' && (
-          <p>{model.available ? 'Auto uses the NVIDIA GPU. CPU fallback is unavailable.' : 'Reinstall the Turbo Q5 add-on to use NVIDIA.'}</p>
-        )}
-        {!localTier && (
-          <div className="text-xs text-muted-foreground">
-            {model.repo_id && <p className="mb-1 font-medium text-foreground">{model.repo_id}</p>}
-            <p>{model.cache_dir}</p>
-          </div>
-        )}
-        <div className="mt-auto flex flex-col gap-2">
+        <details className="text-[0.8125rem] text-muted-foreground">
+          <summary className="min-h-7 cursor-pointer font-medium">{localTier ? 'Setup' : 'Model details'}</summary>
+          {!local && <CardDescription>{model.model_name}</CardDescription>}
+          {localTier === 'Starter English' && <p>Choose English (US) in Settings. Use Auto or CPU, or choose AMD on compatible hardware.</p>}
+          {localTier === 'Turbo Q5' && (
+            <p>{model.available ? 'Auto uses the NVIDIA GPU. CPU fallback is unavailable.' : 'Reinstall the Turbo Q5 add-on to use NVIDIA.'}</p>
+          )}
+          {!localTier && (
+            <div className="text-xs text-muted-foreground">
+              {model.repo_id && <p className="mb-1 font-medium text-foreground">{model.repo_id}</p>}
+              <p>{model.cache_dir}</p>
+            </div>
+          )}
+          {model.removable && selected && <p>Choose another model in Settings before removing this one.</p>}
+        </details>
+        <div className="mt-auto flex flex-col gap-2 has-[>div:only-child:empty]:hidden">
           {separateAmd && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2">
               <p className="text-xs font-medium">
@@ -88,11 +93,10 @@ export function ModelCard({
               )}
             </div>
           )}
-          {model.removable && selected && <p className="text-xs text-muted-foreground">Choose another model in Settings before removing this one.</p>}
           <div className="flex flex-wrap items-center gap-2">
-            {standardDownload && (
-              <Button type="button" variant="outline" size="sm" disabled={disabled || model.available || downloading} onClick={() => onDownload(model.tier)}>
-                {!model.available && <Download className="size-3.5" />} {downloadLabel}
+            {standardDownload && !model.available && (
+              <Button type="button" variant="outline" size="sm" disabled={disabled || downloading} onClick={() => onDownload(model.tier)}>
+                <Download className="size-3.5" /> {downloadLabel}
               </Button>
             )}
             {!localTier && (
@@ -105,7 +109,7 @@ export function ModelCard({
                 </Button>
               </>
             )}
-            {model.removable && onDelete && (
+            {model.removable && !selected && onDelete && (
               <>
                 <Button
                   type="button"

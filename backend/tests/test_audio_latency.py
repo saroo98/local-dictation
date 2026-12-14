@@ -1,4 +1,7 @@
 import queue
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
 import threading
 import unittest
 from unittest.mock import Mock, patch
@@ -14,6 +17,7 @@ class AudioLatencyTests(unittest.TestCase):
             recording=False, transcribing=False, waiting_for_target_click=False,
             paste_after_transcription=False, operation_error='', audio_chunks=[],
             recording_session_counter=0, current_recording_session_id=0,
+            recording_adc_start=None, recording_adc_end=None, pending_tail=None,
             recording_started_monotonic=None, recording_callback_chunks=0,
             recording_callback_frames=0, recording_first_audio_monotonic=None,
             recording_last_audio_monotonic=None, recording_status_events=[],
@@ -75,6 +79,88 @@ class AudioLatencyTests(unittest.TestCase):
         self.assertIn('input overflow', str(self.log.call_args_list))
         self.assertFalse(app.audio_chunks)
         self.assertEqual(app.root.mock_calls, [])
+
+    def test_timestamped_packet_boundaries_preserve_one_second_on_both_controls(self):
+        stream = app.audio_stream
+        def packet(start, size):
+            samples = app.np.arange(start, start + size, dtype='float32')[:, None]
+            times = SimpleNamespace(inputBufferAdcTime=100 + start / 16000,
+                                    currentTime=100 + (start + size) / 16000)
+            app.audio_callback(samples, size, times, None)
+            samples.fill(-1)
+
+        for mode in ('control', 'shortcut'):
+            with self.subTest(mode=mode):
+                stream.time = 100.
+                if mode == 'control':
+                    app.control_schedule_recording_action('start-recording')
+                else:
+                    app.toggle_recording_from_shortcut()
+                packet(-240, 160)
+                for start in range(-80, 15920, 160):
+                    packet(start, 160)
+                stream.time = 101.
+                with patch.object(app.threading, 'Thread') as worker:
+                    if mode == 'control':
+                        app.control_schedule_recording_action('stop-recording')
+                    else:
+                        app.toggle_recording_from_shortcut()
+                    args = worker.call_args.kwargs['args']
+                self.assertTrue(app.transcribing and not app.recording)
+                self.assertIsNotNone(app.pending_tail)
+                packet(15920, 48)
+                self.assertIsNotNone(app.pending_tail)
+                packet(15968, 160)
+                packet(16128, 160)
+                self.assertIsNone(app.pending_tail)
+                with patch.object(app, 'transcribe_audio', return_value='') as transcribe:
+                    app.process_recording(*args, allow_paste=False)
+                app.np.testing.assert_array_equal(transcribe.call_args.args[0].ravel(), app.np.arange(16000))
+
+    def test_mismatched_driver_clock_never_discards_the_recording(self):
+        app.audio_stream.time = 100.
+        app.start_recording()
+        block = app.np.ones((160, 1), dtype='float32')
+        app.audio_callback(block, 160, SimpleNamespace(inputBufferAdcTime=1., currentTime=1.01), None)
+        self.assertIsNone(app.recording_adc_start)
+        app.np.testing.assert_array_equal(app.audio_chunks[0], block)
+
+    def test_late_or_unreliable_packets_cannot_leak_into_a_stopped_recording(self):
+        block = app.np.ones((160, 1), dtype='float32')
+        for adc in (None, float('nan'), 100.03, 100.0):
+            with self.subTest(adc=adc):
+                app.audio_stream.time = 100.
+                app.start_recording()
+                app.audio_callback(block, 160, SimpleNamespace(inputBufferAdcTime=100., currentTime=100.010), None)
+                app.audio_stream.time = 100.015
+                with patch.object(app.threading, 'Thread') as worker:
+                    app.stop_recording()
+                def deliver(*_):
+                    if adc is not None:
+                        app.audio_callback(block, 160, SimpleNamespace(inputBufferAdcTime=adc, currentTime=100.05), None)
+
+                with patch.object(app, 'start_target_lookup', side_effect=deliver), \
+                        patch.object(app, 'transcribe_audio', return_value='') as transcribe:
+                    app.process_recording(*worker.call_args.kwargs['args'])
+                self.assertIsNone(app.pending_tail)
+                app.np.testing.assert_array_equal(transcribe.call_args.args[0], block)
+
+    def test_resident_logs_flush_and_rotate_while_reusing_the_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'dictation_session.log'
+            with patch.object(app, 'session_log_file', path), patch.object(app, '_api_logs', {}), \
+                    patch.object(app.config, 'SESSION_LOG_MAX_BYTES', 16):
+                try:
+                    app.append_text(path, 'starting')
+                    handler = app._api_logs[path]
+                    self.assertEqual(path.read_text().strip(), 'starting')
+                    app.append_text(path, 'complete')
+                    self.assertIs(app._api_logs[path], handler)
+                    self.assertEqual(Path(str(path) + '.1').read_text().strip(), 'starting')
+                    self.assertEqual(path.read_text().strip(), 'complete')
+                finally:
+                    for handler in app._api_logs.values():
+                        handler.close()
 
     def test_no_callbacks_allows_retry_but_immediate_stop_keeps_the_stream(self):
         stream = app.audio_stream

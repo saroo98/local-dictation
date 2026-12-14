@@ -8,6 +8,42 @@ import { createMockBridge } from '@/bridge/mockBridge'
 import { HistoryPage } from '@/pages/HistoryPage'
 
 describe('history page', () => {
+  it('defaults to Cancel and counts every entry when search hides all but one', async () => {
+    const user = userEvent.setup()
+    const bridge = createMockBridge()
+    const entries = await bridge.getHistory()
+    const clear = vi.spyOn(bridge, 'clearHistory')
+    render(<BridgeContext.Provider value={bridge}><HistoryPage /></BridgeContext.Provider>)
+    await user.type(await screen.findByLabelText('Search transcripts'), 'stand-up')
+    await user.click(screen.getByRole('button', { name: 'Clear all history' }))
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(`all ${entries.length} saved transcripts`)
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(clear).not.toHaveBeenCalled()
+    expect(await bridge.getHistory()).toEqual(entries)
+    await user.type(screen.getByLabelText('Search transcripts'), 'xyz')
+    await user.click(screen.getByRole('button', { name: 'Reset search' }))
+    expect(screen.getAllByRole('button', { name: /Copy transcript/ })).toHaveLength(entries.length)
+  })
+
+  it('cannot confirm an old count after another transcription finishes', async () => {
+    const bridge = createMockBridge()
+    const state = await bridge.getState()
+    let notify!: Parameters<typeof bridge.onState>[0]
+    vi.spyOn(bridge, 'onState').mockImplementation((listener) => {
+      notify = listener
+      listener(state)
+      return () => {}
+    })
+    const clear = vi.spyOn(bridge, 'clearHistory')
+    render(<BridgeContext.Provider value={bridge}><HistoryPage /></BridgeContext.Provider>)
+    await screen.findByText(/project update/i)
+    await userEvent.setup().click(screen.getByText('Clear all history'))
+    await act(async () => { notify({ ...state, history_revision: 1 }) })
+    expect(screen.getByText('Confirm clear')).toBeDisabled()
+    expect(clear).not.toHaveBeenCalled()
+  })
+
   it('filters rows and copies transcript text', async () => {
     const user = userEvent.setup()
     const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
@@ -30,7 +66,8 @@ describe('history page', () => {
     render(<BridgeContext.Provider value={bridge}><HistoryPage /></BridgeContext.Provider>)
     expect(await screen.findByText(/project update/i)).toBeInTheDocument()
     history.mockRejectedValue(new Error('Refresh failed'))
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Clear' }))
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Clear all history' }))
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Confirm clear' }))
     expect(await screen.findByText('Refresh failed')).toBeInTheDocument()
     expect(screen.queryByText(/project update/i)).not.toBeInTheDocument()
     expect(history).toHaveBeenCalledTimes(2)
@@ -70,7 +107,8 @@ describe('history page', () => {
     vi.spyOn(bridge, 'clearHistory').mockImplementation(() => new Promise((resolve) => { finishClear = resolve }))
     render(<BridgeContext.Provider value={bridge}><HistoryPage /></BridgeContext.Provider>)
     await screen.findByText(/project update/i)
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Clear' }))
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Clear all history' }))
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Confirm clear' }))
     for (const hidden of [true, false]) {
       act(() => {
         Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
@@ -80,7 +118,7 @@ describe('history page', () => {
     await act(async () => { finishClear() })
     await act(async () => { finishRead(entries) })
     expect(screen.queryByText(/project update/i)).not.toBeInTheDocument()
-    expect(screen.getByText(/No transcripts match/i)).toBeInTheDocument()
+    expect(screen.getByText(/No transcripts yet/i)).toBeInTheDocument()
   })
 
   it('disables exports for empty history while keeping them available for filtered-out transcripts', async () => {
@@ -93,8 +131,9 @@ describe('history page', () => {
     expect(exports).toHaveLength(2)
     expect(screen.queryByText(/project update/i)).not.toBeInTheDocument()
     exports.forEach((button) => expect(button).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: 'Clear' }))
-    await screen.findByText(/No transcripts match/i)
+    await user.click(screen.getByRole('button', { name: 'Clear all history' }))
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Confirm clear' }))
+    await screen.findByText(/No transcripts yet/i)
     exports.forEach((button) => expect(button).toBeDisabled())
   })
 

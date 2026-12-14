@@ -3,9 +3,9 @@ import { HistoryRow } from '@/components/history/HistoryRow'
 
 export function HistoryList({ entries }: { entries: HistoryEntry[] }) {
   return (
-    <div className="space-y-3">
+    <div className="divide-y border-y">
       {entries.map((entry, index) => (
-        <HistoryRow key={`${entry.created_at}-${index}`} entry={entry} />
+        <HistoryRow key={`${entry.created_at}-${index}`} entry={entry} position={index + 1} />
       ))}
     </div>
   )

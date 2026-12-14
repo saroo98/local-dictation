@@ -81,7 +81,25 @@ describe('bridge reliability', () => {
     } finally { off() }
   })
 
-  it('waits for changes from the last revision, with one bounded wait for all subscribers', async () => {
+  it('clears both speech flags even if the next state read fails', async () => {
+    const previous = { ...idle, no_speech: true, speech_unrecognized: true }
+    invokeMock.mockResolvedValueOnce(JSON.stringify({ ok: true, data: previous }))
+      .mockResolvedValueOnce(JSON.stringify({ ok: true, data: [] }))
+      .mockRejectedValueOnce(new Error('Connection refused'))
+    const bridge = createPythonBridge()
+    const listener = vi.fn()
+    const off = bridge.onState(listener)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      await bridge.clearHistory()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({
+        connected: false, no_speech: false, speech_unrecognized: false, latestTranscript: '',
+      }))
+    } finally { off() }
+  })
+
+  it('immediately waits for the next change for all subscribers but backs off on unchanged replies', async () => {
     let wake!: (response: string) => void
     invokeMock.mockResolvedValueOnce(JSON.stringify({ ok: true, data: { ...idle, state_revision: 0 } }))
       .mockImplementation(() => new Promise<string>((resolve) => { wake = resolve }))
@@ -93,13 +111,54 @@ describe('bridge reliability', () => {
       expect(requestedArgs()).toEqual([{}, { after_revision: 0 }])
       await vi.advanceTimersByTimeAsync(1000)
       expect(invokeMock).toHaveBeenCalledTimes(2)
-      wake(JSON.stringify({ ok: true, data: { ...idle, state_revision: 1, status: 'recording', recording: true } }))
+      const recording = JSON.stringify({ ok: true, data: { ...idle, state_revision: 1, status: 'recording', recording: true } })
+      wake(recording)
       await vi.advanceTimersByTimeAsync(0)
       expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'recording' }))
-      expect(invokeMock).toHaveBeenCalledTimes(2)
-      await vi.advanceTimersByTimeAsync(25)
-      expect(requestedArgs().at(-1)).toEqual({ after_revision: 1 })
+      expect(requestedArgs()).toEqual([{}, { after_revision: 0 }, { after_revision: 1 }])
+      wake(recording)
+      await vi.advanceTimersByTimeAsync(24)
+      expect(invokeMock).toHaveBeenCalledTimes(3)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(requestedArgs()).toEqual([{}, { after_revision: 0 }, { after_revision: 1 }, { after_revision: 1 }])
     } finally { off.forEach((unsubscribe) => unsubscribe()) }
+  })
+
+  it.each([true, false])('immediately follows Stop with one wait for the transcript (ack first=%s)', async (ackFirst) => {
+    let wake!: (response: string) => void
+    let acknowledge!: (response: string) => void
+    const recording = { ...idle, state_revision: 1, status: 'recording', recording: true }
+    const stopped = { ...idle, state_revision: 2, status: 'transcribing', transcribing: true }
+    invokeMock.mockResolvedValueOnce(JSON.stringify({ ok: true, data: recording }))
+      .mockImplementationOnce(() => new Promise<string>((resolve) => { wake = resolve }))
+      .mockImplementationOnce(() => new Promise<string>((resolve) => { acknowledge = resolve }))
+      .mockImplementation(() => new Promise<string>((resolve) => { wake = resolve }))
+    const bridge = createPythonBridge()
+    const listener = vi.fn()
+    const off = bridge.onState(listener)
+    try {
+      await vi.advanceTimersByTimeAsync(25)
+      const stop = bridge.stopRecording()
+      const ack = JSON.stringify({ ok: true, data: { accepted: true, state: stopped } })
+      if (ackFirst) {
+        acknowledge(ack)
+        await stop
+        expect(invokeMock).toHaveBeenCalledTimes(3)
+      }
+      wake(JSON.stringify({ ok: true, data: recording }))
+      await vi.advanceTimersByTimeAsync(0)
+      if (!ackFirst) {
+        acknowledge(ack)
+        await stop
+      }
+      expect(requestedArgs()).toEqual([{}, { after_revision: 1 }, {}, { after_revision: 2 }])
+      wake(JSON.stringify({ ok: true, data: { ...idle, state_revision: 3, latestTranscript: 'finished' } }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(listener.mock.calls.map(([state]) => state.status)).toEqual(['recording', 'transcribing', 'idle'])
+      expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ latestTranscript: 'finished' }))
+      await vi.advanceTimersByTimeAsync(25)
+      expect(invokeMock).toHaveBeenCalledTimes(5)
+    } finally { off() }
   })
 
   it('uses a fresh snapshot on show and explicit reads while an invalidated wait drains', async () => {
@@ -257,7 +316,9 @@ describe('bridge reliability', () => {
     await vi.advanceTimersByTimeAsync(1500)
     await expect(bridge.getState()).resolves.toMatchObject({ status: 'paste-ready' })
     await bridge.clearHistory()
-    await expect(bridge.getState()).resolves.toMatchObject({ status: 'idle', latestTranscript: '', waiting_for_target_click: false })
+    await expect(bridge.getState()).resolves.toMatchObject({
+      status: 'idle', latestTranscript: '', waiting_for_target_click: false, no_speech: false, speech_unrecognized: false,
+    })
   })
 
   it('rejects unsupported browser filesystem actions and resolves custom model paths', async () => {

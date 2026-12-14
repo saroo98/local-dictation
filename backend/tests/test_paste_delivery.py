@@ -16,13 +16,14 @@ class PasteDeliveryTests(unittest.TestCase):
         self.enterContext(patch.multiple(
             app, current_recording_session_id=7, recording=False, transcribing=False,
             waiting_for_target_click=True, latest_transcript="Example", shutting_down=False,
-            paste_after_transcription=None, ignore_global_left_click_until=0, no_speech=False,
+            paste_after_transcription=None, ignore_global_left_click_until=0, no_speech=False, speech_unrecognized=False,
             history_write_error="", history_revision=0, operation_error="", root=None,
             pending_clipboard_sequence=None, pending_clipboard_retry=False,
         ))
         self.log = self.enterContext(patch.object(app, "log"))
         self.enterContext(patch.object(app, "log_exception"))
         self.enterContext(patch.object(app.threading, "Thread", side_effect=inline_worker))
+        self.original_transcribe = app.transcribe_audio
         self.decode = self.enterContext(patch.object(app, "transcribe_audio", return_value="Example"))
         self.sleep = self.enterContext(patch.object(app.time, "sleep"))
         self.save = self.enterContext(patch.object(app, "add_transcript_to_history"))
@@ -74,6 +75,7 @@ class PasteDeliveryTests(unittest.TestCase):
         app.process_recording([app.np.zeros(10)], 7)
         state = app.control_state_data()
         self.assertTrue(state["no_speech"])
+        self.assertFalse(state["speech_unrecognized"])
         self.assertEqual(state["latestTranscript"], "Example")
         self.assertFalse(state["waiting_for_target_click"])
         self.save.assert_not_called()
@@ -82,6 +84,25 @@ class PasteDeliveryTests(unittest.TestCase):
         self.decode.return_value = "Example"
         self.transcribe()
         self.assertFalse(app.control_state_data()["no_speech"])
+
+    def test_detected_speech_without_text_never_copies_or_replaces_the_previous_result(self):
+        app.transcribing = True
+        app.waiting_for_target_click = False
+        model = app.StarterEnglish.__new__(app.StarterEnglish)
+        model.decode = MagicMock(return_value="")
+        self.decode.side_effect = self.original_transcribe
+        with (patch.object(app, "model", model),
+              patch("faster_whisper.vad.get_speech_timestamps", return_value=[{"start": 10000, "end": 21000}])):
+            app.process_recording([app.np.full((32000, 1), 0.0044, dtype="float32")], 7)
+            state = app.control_state_data()
+            self.assertTrue(state["speech_unrecognized"])
+            self.assertEqual(state["latestTranscript"], "Example")
+            self.assertFalse(state["waiting_for_target_click"])
+            self.save.assert_not_called()
+            self.copy.assert_not_called()
+            self.hotkey.assert_not_called()
+            app.process_recording([app.np.zeros((32000, 1), dtype="float32")], 7)
+            self.assertFalse(app.control_state_data()["speech_unrecognized"])
 
     def test_click_queued_before_next_session_cannot_deliver_its_result(self):
         with patch.object(app.threading, "Thread") as thread:
@@ -149,7 +170,7 @@ class PasteDeliveryTests(unittest.TestCase):
         self.copy.assert_called_once_with("Example")
 
     def test_auto_paste_keeps_original_field_identity(self):
-        def switch_fields(_audio):
+        def switch_fields(_audio, *, diagnostics):
             self.focus.return_value = (1, (3,))
             return "Example"
 
@@ -222,7 +243,7 @@ class PasteDeliveryTests(unittest.TestCase):
         self.assertFalse(app.waiting_for_target_click)
 
     def test_click_during_inference_survives_busy_first_write(self):
-        def select(_audio):
+        def select(_audio, *, diagnostics):
             app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
             return "Example"
 
@@ -234,7 +255,7 @@ class PasteDeliveryTests(unittest.TestCase):
         self.assertFalse(app.waiting_for_target_click)
 
     def test_deliberate_click_during_inference_replaces_auto_target_once(self):
-        def select(_audio):
+        def select(_audio, *, diagnostics):
             self.focus.return_value = (2, (4,))
             app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
             clock.return_value += 1
@@ -248,7 +269,7 @@ class PasteDeliveryTests(unittest.TestCase):
         self.hotkey.assert_called_once_with()
 
     def test_click_during_inference_cannot_follow_focus_to_a_third_field(self):
-        def select_then_switch(_audio):
+        def select_then_switch(_audio, *, diagnostics):
             self.focus.return_value = (2, (4,))
             app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
             self.focus.return_value = (3, (5,))
@@ -260,7 +281,7 @@ class PasteDeliveryTests(unittest.TestCase):
         self.assertTrue(app.waiting_for_target_click)
 
     def test_click_during_inference_counts_elapsed_time_toward_release_guard(self):
-        def select(_audio):
+        def select(_audio, *, diagnostics):
             app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
             clock.return_value += 0.015
             return "Example"
@@ -273,7 +294,7 @@ class PasteDeliveryTests(unittest.TestCase):
         self.hotkey.assert_called_once_with()
 
     def test_late_auto_probe_cannot_override_a_click_or_block_inference(self):
-        def click(_audio):
+        def click(_audio, *, diagnostics):
             app.on_global_mouse_click(10, 20, app.mouse.Button.left, False)
             return "Example"
 

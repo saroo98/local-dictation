@@ -2,6 +2,7 @@ import { Save } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
+import type { RoutePageProps } from '@/app/routes'
 import { useBridge } from '@/bridge/bridgeContext'
 import { useRuntimeState } from '@/bridge/useRuntimeState'
 import type { DeviceMode, ModelInfo, Settings, ThemeMode, ThemePreset } from '@/bridge/types'
@@ -18,6 +19,7 @@ import { themeModes, themePresets } from '@/theme/theme-presets'
 import { useTheme } from '@/theme/use-theme'
 import { validHotkey } from '@/lib/hotkey'
 import { localModelTier, orderedModels } from '@/lib/models'
+import { bubbleAlwaysOnTop, setBubbleAlwaysOnTop } from '@/tauri/windowControls'
 
 const starterDeviceChoices = deviceModeChoices.map((choice) =>
   choice.value === 'auto' ? { ...choice, label: 'Auto (CPU)' } : choice,
@@ -31,7 +33,7 @@ const customDeviceChoices = deviceModeChoices.map((choice) =>
   choice.value === 'amd' ? { ...choice, disabled: true } : choice,
 )
 
-export function SettingsPage() {
+export function SettingsPage({ onDraftChange, focusModel }: RoutePageProps = {}) {
   const bridge = useBridge()
   const theme = useTheme()
   const { state, backendReady } = useRuntimeState()
@@ -44,6 +46,8 @@ export function SettingsPage() {
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [browsing, setBrowsing] = useState(false)
+  const [onTop, setOnTop] = useState(bubbleAlwaysOnTop)
+  const [changingOnTop, setChangingOnTop] = useState(false)
   const [modelsError, setModelsError] = useState<string | null>(null)
   const [modelsRetry, setModelsRetry] = useState(0)
   const savePending = useRef(false)
@@ -71,6 +75,16 @@ export function SettingsPage() {
   }, [canRead, loadSettings])
 
   useEffect(() => () => { if (savedTimer.current !== undefined) window.clearTimeout(savedTimer.current) }, [])
+
+  const dirty = Object.keys(patch).length > 0
+  useEffect(() => {
+    onDraftChange?.(saving || browsing ? 'saving' : dirty ? 'dirty' : null)
+  }, [onDraftChange, dirty, saving, browsing])
+
+  const settingsReady = !!settings
+  useEffect(() => {
+    if (focusModel && settingsReady) document.getElementById('model')?.focus()
+  }, [focusModel, settingsReady])
 
   const canReadModels = canRead && settings !== null
   useEffect(() => {
@@ -100,6 +114,16 @@ export function SettingsPage() {
     })
     setSaved(false)
     setSaveError(null)
+  }
+
+  async function changeOnTop(enabled: boolean) {
+    setChangingOnTop(true)
+    try {
+      await setBubbleAlwaysOnTop(enabled)
+      setOnTop(enabled)
+    } catch {
+      toast.error('Could not change Always on top. Try again.')
+    } finally { setChangingOnTop(false) }
   }
 
   async function browse() {
@@ -132,7 +156,7 @@ export function SettingsPage() {
   const missingAmd = amd && !custom && selectedModel?.amd_available === false
   const amdOnly = !amd && !custom && selectedModel?.amd_available && !selectedModel.available
   const unavailable = missingAmd || amdOnly
-  const saveDisabled = formDisabled || browsing || incompatibleDevice || unavailable || (incompatible && !unchangedUltra)
+  const saveDisabled = (!dirty && !state?.settings_error) || formDisabled || browsing || incompatibleDevice || unavailable || (incompatible && !unchangedUltra)
   let modelHelp
   if (missingAmd) {
     modelHelp = 'Choose Download for AMD on Models before using this model with an AMD GPU.'
@@ -155,7 +179,7 @@ export function SettingsPage() {
   async function saveChanges() {
     if (!settings || savePending.current || saveDisabled) return
     if (!validHotkey(settings.hotkey)) {
-      setSaveError('Invalid shortcut. Use a letter, function or arrow key, such as <ctrl>+<space>.')
+      setSaveError('Invalid shortcut. Try a combination such as Ctrl + Space.')
       return
     }
     savePending.current = true
@@ -188,79 +212,92 @@ export function SettingsPage() {
         </div>
       ) : null}
       <fieldset disabled={formDisabled || browsing} className="grid min-w-0 grid-cols-1 items-start gap-3 @min-[52rem]/settings:grid-cols-2">
-        <SettingsSection title="Transcription">
-          {bridge.listMicrophones && (
-            <SettingsField id="microphone" label="Microphone">
-              <MicrophoneSelect value={settings.microphone ?? ''} onChange={(id) => edit('microphone', id)} disabled={formDisabled} />
-            </SettingsField>
-          )}
-          <SettingsField
-            id="language"
-            label="Input Language"
-            help={!incompatible && settings.language === 'Kurdish' ? 'Whisper uses automatic detection for Kurdish. It may return another language. Review the text before pasting.' : undefined}
-          >
-            <SimpleSelect
+        <div className="grid min-w-0 grid-cols-1 gap-3">
+          <SettingsSection title="Transcription">
+            {bridge.listMicrophones && (
+              <SettingsField id="microphone" label="Microphone">
+                <MicrophoneSelect value={settings.microphone ?? ''} activeValue={loaded?.microphone ?? ''} onChange={(id) => edit('microphone', id)} disabled={formDisabled} />
+              </SettingsField>
+            )}
+            <SettingsField
               id="language"
-              value={settings.language}
-              onValueChange={(language) => edit('language', language)}
-              options={languageChoices.map((choice) => ({ label: choice, value: choice }))}
-            />
-          </SettingsField>
-          <SettingsField
-            id="model"
-            label="Model"
-            help={unavailable ? undefined : modelHelp}
-          >
-            <SimpleSelect
+              label="Input Language"
+              help={!incompatible && settings.language === 'Kurdish' ? 'Whisper uses automatic detection for Kurdish. It may return another language. Review the text before pasting.' : undefined}
+            >
+              <SimpleSelect
+                id="language"
+                value={settings.language}
+                onValueChange={(language) => edit('language', language)}
+                options={languageChoices.map((choice) => ({ label: choice, value: choice }))}
+              />
+            </SettingsField>
+            <SettingsField
               id="model"
-              value={settings.model}
-              onValueChange={(model) => edit('model', model)}
-              options={modelOptions(orderedModels(models, settings.model_order), settings.model, amd)}
-            />
-          </SettingsField>
-          {unavailable && <p role="alert" className="text-sm text-destructive">{modelHelp}</p>}
-          {incompatible && (
-            <p role="alert" className="text-sm text-destructive">
-              {settings.model} only supports English. Select English (US) or choose a multilingual model.
-            </p>
-          )}
-          <SettingsField id="model-order" label="Model Order">
-            <SimpleSelect
-              id="model-order"
-              value={settings.model_order}
-              onValueChange={(modelOrder) => edit('model_order', modelOrder as Settings['model_order'])}
-              options={['Speed', 'Accuracy'].map((choice) => ({ label: choice, value: choice }))}
-            />
-          </SettingsField>
-          <SettingsField
-            id="device-mode"
-            label="Device"
-            help={starter || turbo || (custom && amd) ? undefined : custom
-              ? 'Custom models support Auto, NVIDIA CUDA and CPU only.'
-              : 'Auto tries NVIDIA CUDA first and falls back to CPU. Choose AMD GPU to use the AMD version.'}
-          >
-            <SimpleSelect
+              label="Model"
+              help={unavailable ? undefined : modelHelp}
+            >
+              <SimpleSelect
+                id="model"
+                value={settings.model}
+                onValueChange={(model) => edit('model', model)}
+                options={modelOptions(orderedModels(models, settings.model_order), settings.model, amd)}
+              />
+            </SettingsField>
+            {unavailable && <p role="alert" className="text-sm text-destructive">{modelHelp}</p>}
+            {incompatible && (
+              <p role="alert" className="text-sm text-destructive">
+                {settings.model} only supports English. Select English (US) or choose a multilingual model.
+              </p>
+            )}
+            <SettingsField id="model-order" label="Model Order">
+              <SimpleSelect
+                id="model-order"
+                value={settings.model_order}
+                onValueChange={(modelOrder) => edit('model_order', modelOrder as Settings['model_order'])}
+                options={['Speed', 'Accuracy'].map((choice) => ({ label: choice, value: choice }))}
+              />
+            </SettingsField>
+            <SettingsField
               id="device-mode"
-              ariaLabel="Device"
-              value={settings.device_mode}
-              onValueChange={(deviceMode) => edit('device_mode', deviceMode as DeviceMode)}
-              options={starter ? starterDeviceChoices : turbo ? turboDeviceChoices : custom ? customDeviceChoices : deviceModeChoices}
-            />
-          </SettingsField>
-          {(starter || turbo) && (
-            <p role={incompatibleDevice ? 'alert' : undefined} className={incompatibleDevice ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>
-              {turbo
-                ? 'Turbo Q5 uses an NVIDIA GPU in Auto or CUDA mode. Choose AMD GPU for the AMD version. There is no CPU fallback.'
-                : 'Starter English runs on CPU in Auto mode. You can also choose CPU only or AMD GPU.'}
-            </p>
-          )}
-          {custom && amd && (
-            <p role="alert" className="text-sm text-destructive">Custom models require Auto, CUDA or CPU only. Choose a built-in model to use AMD GPU.</p>
-          )}
-        </SettingsSection>
+              label="Device"
+              help={starter || turbo || (custom && amd) ? undefined : custom
+                ? 'Custom models support Auto, NVIDIA CUDA and CPU only.'
+                : 'Auto tries NVIDIA CUDA first and falls back to CPU. Choose AMD GPU to use the AMD version.'}
+            >
+              <SimpleSelect
+                id="device-mode"
+                ariaLabel="Device"
+                value={settings.device_mode}
+                onValueChange={(deviceMode) => edit('device_mode', deviceMode as DeviceMode)}
+                options={starter ? starterDeviceChoices : turbo ? turboDeviceChoices : custom ? customDeviceChoices : deviceModeChoices}
+              />
+            </SettingsField>
+            {(starter || turbo) && (
+              <p role={incompatibleDevice ? 'alert' : undefined} className={incompatibleDevice ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>
+                {turbo
+                  ? 'Turbo Q5 uses an NVIDIA GPU in Auto or CUDA mode. Choose AMD GPU for the AMD version. There is no CPU fallback.'
+                  : 'Starter English runs on CPU in Auto mode. You can also choose CPU only or AMD GPU.'}
+              </p>
+            )}
+            {custom && amd && (
+              <p role="alert" className="text-sm text-destructive">Custom models require Auto, CUDA or CPU only. Choose a built-in model to use AMD GPU.</p>
+            )}
+          </SettingsSection>
+
+          <SettingsSection title="Commands & Hotkeys">
+            <SettingsField
+              id="hotkey"
+              label="Start/Stop Key"
+              help="Press a key combination here to set your shortcut. Delete or Backspace clears it."
+            >
+              <HotkeyInput value={settings.hotkey} onChange={(hotkey) => edit('hotkey', hotkey)} disabled={formDisabled} />
+            </SettingsField>
+          </SettingsSection>
+        </div>
 
         <div className="grid min-w-0 grid-cols-1 gap-3">
-          <SettingsSection title="Interface & Output">
+          <SettingsSection title="Interface">
+            <p className="-mt-2 text-[0.8125rem] text-muted-foreground">Applies immediately</p>
             <SettingsField id="appearance" label="Appearance">
               <SimpleSelect
                 id="appearance"
@@ -279,6 +316,22 @@ export function SettingsPage() {
                 options={themePresets}
               />
             </SettingsField>
+            <SettingsField id="bubble-on-top" label="Floating bubble">
+              <label className="flex min-h-9 cursor-pointer items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  id="bubble-on-top"
+                  checked={onTop}
+                  disabled={changingOnTop}
+                  onChange={(event) => void changeOnTop(event.target.checked)}
+                  className="size-4 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                />
+                Always on top
+              </label>
+            </SettingsField>
+          </SettingsSection>
+
+          <SettingsSection title="Output">
             <SettingsField id="text-format" label="Text Format">
               <SimpleSelect
                 id="text-format"
@@ -287,10 +340,11 @@ export function SettingsPage() {
                 options={textFormatChoices.map((choice) => ({ label: choice, value: choice }))}
               />
             </SettingsField>
-            <SettingsField id="save-location" label="Save Location">
-              <div className="flex min-w-0 gap-2">
+            <SettingsField id="save-location" label="Save Location" help={settings.save_location ? 'Clear this field to use Documents.' : undefined}>
+              <div className="flex min-w-0 gap-2 max-[22rem]:flex-col">
                 <Input
                   id="save-location"
+                  placeholder="Documents (default)"
                   className="min-w-0"
                   value={settings.save_location}
                   onChange={(event) => edit('save_location', event.target.value)}
@@ -301,16 +355,6 @@ export function SettingsPage() {
               </div>
             </SettingsField>
           </SettingsSection>
-
-          <SettingsSection title="Commands & Hotkeys">
-            <SettingsField
-              id="hotkey"
-              label="Start/Stop Key"
-              help="Press a key combination here to set your shortcut. Delete or Backspace clears it."
-            >
-              <HotkeyInput value={settings.hotkey} onChange={(hotkey) => edit('hotkey', hotkey)} disabled={formDisabled} />
-            </SettingsField>
-          </SettingsSection>
         </div>
       </fieldset>
       {modelsError ? (
@@ -319,10 +363,10 @@ export function SettingsPage() {
           <Button variant="outline" disabled={!canRead} onClick={() => setModelsRetry((n) => n + 1)}>Retry models</Button>
         </div>
       ) : null}
-      <div className="sticky bottom-0 z-10 mt-3 flex min-w-0 items-center justify-between gap-3 border-t bg-background py-2">
+      <div className="sticky bottom-0 z-10 mt-3 flex min-w-0 flex-wrap items-center justify-between gap-2 border-t bg-background py-2">
         {saveError ? <p role="alert" className="max-h-16 min-w-0 overflow-y-auto text-sm text-destructive">{saveError}</p> : (
-          <p role="status" className="text-sm text-muted-foreground">
-            {saved ? 'Settings saved' : Object.keys(patch).length > 0 && !saving ? 'Unsaved changes' : ''}
+          <p role="status" className="min-w-0 flex-1 text-sm text-muted-foreground">
+            {saved ? 'Settings saved' : dirty && !saving ? 'Unsaved changes' : ''}
           </p>
         )}
         <Button type="button" className="shrink-0" disabled={saveDisabled} onClick={() => void saveChanges()}>

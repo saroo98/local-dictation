@@ -8,6 +8,8 @@ import { useBridge } from '@/bridge/bridgeContext'
 import { isTauriRuntime } from '@/bridge'
 import { useBackendStatus } from '@/bridge/useBackendStatus'
 import { useRuntimeState } from '@/bridge/useRuntimeState'
+import { useHistory } from '@/bridge/useHistory'
+import { BubblePreview } from '@/components/dictation/BubblePreview'
 import { PageHeader } from '@/components/shell/PageHeader'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -15,7 +17,9 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 export function HelpAboutPage({ updates }: RoutePageProps) {
   const bridge = useBridge()
   const { backendStatus, startBackend, stopBackend, restartBackend } = useBackendStatus()
-  const { state } = useRuntimeState()
+  const { state, backendReady } = useRuntimeState()
+  const [preview, setPreview] = useState(false)
+  const { entries } = useHistory(bridge, preview && backendReady && !!state && state.connected !== false, state?.history_revision)
   const native = isTauriRuntime()
   const [pending, setPending] = useState(false)
   const actionPending = useRef(false)
@@ -56,6 +60,11 @@ export function HelpAboutPage({ updates }: RoutePageProps) {
   return (
     <div className="@container/help min-w-0 wrap-anywhere">
       <PageHeader description="Local recording, recovery, and app information." />
+      <details className="mb-4 text-sm" open={preview} onToggle={(event) => setPreview(event.currentTarget.open)}>
+        <summary className="cursor-pointer font-medium">Floating bubble and transcript popover preview</summary>
+        <p className="my-3 text-muted-foreground">Right-click the bubble for Quick History. Use Window to move it or hide to the tray. To quit, use the tray menu.</p>
+        {preview && <BubblePreview entries={entries} />}
+      </details>
       <div className="grid grid-cols-1 gap-3 @min-[42rem]/help:grid-cols-2 lg:gap-4">
         <Card className="col-span-full">
           <CardHeader>

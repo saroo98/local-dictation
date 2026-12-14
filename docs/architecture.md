@@ -35,6 +35,15 @@ for existing scheduling and a blocking queue for shortcut dispatch. Each
 shortcut carries the session and recording state it observed. A stale stop
 cannot become a new start. Python-only launch retains its legacy interface.
 
+The Windows bubble is a non-activating 44 × 44 logical pixel window with
+a circular hit region. The webview retains pointer capture during a drag.
+Rust uses the physical cursor and scaled grip to position the circle within
+the full monitor bounds. The Window dialog also accepts a percentage
+on each axis for placement on the main window's monitor. The default, Reset
+and Quick History use the work area, which excludes the taskbar. Python persists the physical position,
+including (0, 0). The main webview saves the always-on-top preference locally
+and applies it through Tauri at startup and on change. The default is on.
+
 ## Lifecycle and state
 
 Tauri prefers the bundled sidecar. Debug can use root `.venv` and Python source;
@@ -77,10 +86,21 @@ failed change keeps the previous model/settings. Text publication and history
 persistence precede optional clipboard/paste delivery. Paste workers claim one
 session and check the writable target identity, history revision and clipboard
 sequence again before injection. A failed clipboard operation preserves the
-text. Manual copying from native views uses the Windows Unicode clipboard.
+text. Successful results carry a timestamp for distinguishing retained text
+from a new attempt. The desktop includes the history revision shown during
+clear confirmation. The backend checks it under the history lock before
+writing or cancelling any pending paste. Manual copying from native views uses the Windows Unicode clipboard.
 
 Audio driver startup overlaps model loading. The faster-whisper probe runs the feature
 extractor, encoder and a single decoder step.
+
+The visible microphone selector requests peak levels from the managed sidecar.
+The selected level uses the existing capture callback. Opening the list permits
+temporary input streams, serialized with driver changes and released on close
+or after 1.5 seconds without a request. The callback keeps only a peak and a
+timestamp. The desktop receives levels on a −72 to 0 dBFS scale, with missing
+readings distinguished from measured silence. No meter audio enters history.
+
 Normal speech keeps the trained input window and decoding options. Auto mode
 can retry CUDA startup with lower-memory weights or fall back to CPU. If a
 full decode exhausts GPU memory in Auto, the same audio is retried on CPU and
@@ -92,8 +112,14 @@ When the selected model is Starter English, the sidecar opens two quantized
 ONNX graphs from `starter-english/` beside the executable. The CPU worker
 limit is four. The decoder cache belongs to one window of one utterance.
 Clips longer than 24 seconds split at low-energy intervals. Each window
-goes through the speech check before recognition. All engines can use
-the bundled Silero detector to recover faint speech. A fresh English
+goes through the speech check before recognition. If Moonshine returns empty
+after a pause, the sidecar asks Silero for unpadded voice intervals. It keeps
+400 ms of context around each interval at first, then 150 ms and 80 ms only
+if the previous result was empty. Overlapping context is included once.
+The sidecar skips unchanged audio and stops on the first nonempty transcript.
+It preserves gain for a single phrase and can balance quieter follow-up phrases.
+The recording view distinguishes detected speech without a transcript from silence.
+All engines can use the bundled Silero detector to recover faint speech. A fresh English
 profile with no cached Balanced model can use the starter offline. The
 model picker keeps previously registered custom names and paths.
 

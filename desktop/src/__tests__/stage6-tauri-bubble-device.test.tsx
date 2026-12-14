@@ -10,6 +10,8 @@ import type { AppState, BackendStatus, Bridge, Settings } from '@/bridge/types'
 import { FloatingBubbleSurface } from '@/components/dictation/FloatingBubbleSurface'
 import { QuickHistoryPopoverSurface } from '@/components/dictation/QuickHistoryPopoverSurface'
 import { ModelCard } from '@/components/models/ModelCard'
+import { WindowActions } from '@/components/shell/WindowActions'
+import { HelpAboutPage } from '@/pages/HelpAboutPage'
 import { StatusPill } from '@/components/shell/StatusPill'
 import { RecordingPage } from '@/pages/RecordingPage'
 import { SettingsPage } from '@/pages/SettingsPage'
@@ -130,7 +132,7 @@ function BackendProbe() {
 }
 
 describe('stage 6 device and Tauri surfaces', () => {
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => { vi.clearAllMocks(); localStorage.clear() })
 
   it('respects a stopped backend when the native shell owns startup', async () => {
     const bridge = createBridge()
@@ -177,6 +179,20 @@ describe('stage 6 device and Tauri surfaces', () => {
     expect(bridge.startRecording).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    [false, 'No speech detected. Click to try again.'],
+    [true, 'Speech detected, no transcript. Nothing was copied. Click to try again.'],
+  ] as const)('distinguishes speech from silence in the bubble (unrecognized=%s)', async (unrecognized, title) => {
+    const bridge = createBridge({
+      onState(listener) {
+        listener({ ...idleState, no_speech: true, speech_unrecognized: unrecognized })
+        return () => {}
+      },
+    })
+    renderWithBridge(<FloatingBubbleSurface />, bridge)
+    expect(await screen.findByRole('button', { name: 'Toggle recording' })).toHaveAttribute('title', title)
+  })
+
   it('explains the paste target when dictation is waiting for a click', async () => {
     const bridge = createBridge({
       onState(listener) {
@@ -193,20 +209,69 @@ describe('stage 6 device and Tauri surfaces', () => {
     renderWithBridge(<FloatingBubbleSurface />, bridge)
 
     const bubble = await screen.findByRole('button', { name: /toggle recording/i })
-    fireEvent.pointerDown(bubble, { button: 0, buttons: 1, clientX: 10, clientY: 10 })
+    fireEvent.pointerDown(bubble, { isPrimary: true, button: 0, buttons: 1, clientX: 10, clientY: 10 })
     fireEvent.pointerMove(bubble, { buttons: 1, clientX: 24, clientY: 24 })
     fireEvent.click(bubble)
 
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('bubble_drag', { x: 10, y: 10 }))
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('bubble_drag', { x: 10, y: 10, raise: true }))
     expect(bridge.startRecording).not.toHaveBeenCalled()
     expect(bridge.toggleRecording).not.toHaveBeenCalled()
   })
 
-  it('accepts the next deliberate click when native drag consumes pointer-up', async () => {
+  it('keeps the same grip through release, then ignores cancelled and stray moves', async () => {
     const bridge = createBridge()
     renderWithBridge(<FloatingBubbleSurface />, bridge)
     const bubble = await screen.findByRole('button', { name: /toggle recording/i })
-    fireEvent.pointerDown(bubble, { button: 0, buttons: 1, clientX: 10, clientY: 10 })
+    const press = { pointerId: 2, isPrimary: true, button: 0, buttons: 1, clientX: 11, clientY: 12 }
+    fireEvent.pointerDown(bubble, press)
+    fireEvent.pointerMove(bubble, { ...press, clientX: 14 })
+    fireEvent.pointerMove(bubble, { ...press, clientX: 28 })
+    fireEvent.pointerMove(bubble, { ...press, clientX: 31 })
+    fireEvent.pointerUp(bubble, { ...press, buttons: 0 })
+    fireEvent.click(bubble)
+    fireEvent.pointerDown(bubble, press)
+    fireEvent.pointerCancel(bubble, press)
+    fireEvent.pointerMove(bubble, { ...press, clientX: 31 })
+    expect(invokeMock.mock.calls.filter(([name]) => name === 'bubble_drag')).toEqual([
+      ['bubble_drag', { x: 11, y: 12, raise: true }],
+      ['bubble_drag', { x: 11, y: 12, raise: false }],
+    ])
+    expect(bridge.startRecording).not.toHaveBeenCalled()
+  })
+
+  it('changes the stacking preference immediately and remembers it independently of dictation', async () => {
+    const bridge = createBridge()
+    const user = userEvent.setup()
+    const view = renderWithBridge(<SettingsPage />, bridge)
+    const toggle = await screen.findByRole('checkbox', { name: /always on top/i })
+    expect(toggle).toBeChecked()
+    await user.click(toggle)
+    expect(invokeMock).toHaveBeenCalledWith('bubble_set_always_on_top', { enabled: false })
+    expect(toggle).not.toBeChecked()
+    view.unmount()
+    renderWithBridge(<SettingsPage />, bridge)
+    const restored = await screen.findByRole('checkbox', { name: /always on top/i })
+    expect(restored).not.toBeChecked()
+    await user.click(restored)
+    expect(invokeMock).toHaveBeenCalledWith('bubble_set_always_on_top', { enabled: true })
+    expect(restored).toBeChecked()
+    expect(bridge.saveSettings).not.toHaveBeenCalled()
+  })
+
+  it('keeps the previous preference when Windows cannot change the stacking order', async () => {
+    renderWithBridge(<SettingsPage />)
+    const toggle = await screen.findByRole('checkbox', { name: /always on top/i })
+    invokeMock.mockRejectedValueOnce(new Error('Window not available'))
+    await userEvent.setup().click(toggle)
+    expect(toggle).toBeChecked()
+    expect(localStorage.getItem('local-dictation-bubble-always-on-top')).toBe('true')
+  })
+
+  it('accepts the next deliberate click after a drag without pointer-up', async () => {
+    const bridge = createBridge()
+    renderWithBridge(<FloatingBubbleSurface />, bridge)
+    const bubble = await screen.findByRole('button', { name: /toggle recording/i })
+    fireEvent.pointerDown(bubble, { isPrimary: true, button: 0, buttons: 1, clientX: 10, clientY: 10 })
     fireEvent.pointerMove(bubble, { buttons: 1, clientX: 24, clientY: 24 })
     await userEvent.setup().click(bubble)
     expect(bridge.startRecording).toHaveBeenCalledOnce()
@@ -285,15 +350,31 @@ describe('stage 6 device and Tauri surfaces', () => {
 
   it('can explicitly restore the bubble after hiding to the tray', async () => {
     const user = userEvent.setup()
-    renderWithBridge(<RecordingPage />)
+    renderWithBridge(<WindowActions />)
+    await user.click(screen.getByText('Window'))
     await user.click(screen.getByRole('button', { name: 'Hide to tray' }))
     expect(invokeMock).toHaveBeenCalledWith('app_hide_to_tray')
+    await user.click(screen.getByText('Window'))
     await user.click(screen.getByRole('button', { name: 'Show bubble' }))
     expect(invokeMock).toHaveBeenCalledWith('bubble_restore')
   })
 
+  it('supports non-drag keyboard movement and a safe reset', async () => {
+    const user = userEvent.setup()
+    renderWithBridge(<WindowActions />)
+    await user.click(screen.getByText('Window'))
+    screen.getByRole('button', { name: 'Choose bubble position' }).focus()
+    await user.keyboard('{Shift>}{ArrowRight}{/Shift}{ArrowDown}')
+    await user.click(screen.getByText('Move bubble'))
+    expect(invokeMock).toHaveBeenCalledWith('bubble_place', { x: 100, y: 81 })
+    await user.click(screen.getByText('Window'))
+    await user.click(screen.getByText('Reset'))
+    expect(invokeMock).toHaveBeenCalledWith('bubble_place', { x: null, y: null })
+  })
+
   it('keeps the latest transcript accessible without reading history until preview is requested', async () => {
     const bridge = createBridge({
+      getBackendStatus: async () => ({ ...starting, status: 'ready' }),
       onState: (listener) => {
         listener({ ...idleState, latestTranscript: 'Just dictated.' })
         return () => {}
@@ -303,6 +384,7 @@ describe('stage 6 device and Tauri surfaces', () => {
     expect(await screen.findByText('Just dictated.')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Copy last' })).toBeEnabled()
     expect(bridge.getHistory).not.toHaveBeenCalled()
+    renderWithBackendProvider(<HelpAboutPage />, bridge)
     await userEvent.setup().click(screen.getByText(/Floating bubble and transcript popover preview/))
     expect(await screen.findByText('Recent transcript')).toBeVisible()
     expect(bridge.getHistory).toHaveBeenCalledOnce()

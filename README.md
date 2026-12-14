@@ -5,18 +5,28 @@
   <img src="desktop/public/branding/logo-horizontal-color.svg" alt="Local Dictation" width="420">
 </picture>
 
-**Offline voice typing for Windows. Dictate into the app you already have open.**
+# Local Dictation · Offline speech to text for Windows
+
+**Put your cursor in an email, a chat or a document. Speak. Your words land right where you’re working.**
 
 [![Latest stable release](https://img.shields.io/github/v/release/saroo98/local-dictation?style=flat-square&label=release&color=6554D6)](https://github.com/saroo98/local-dictation/releases/latest)
 ![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square)
 ![Offline inference](https://img.shields.io/badge/speech-offline-087F65?style=flat-square)
+[![Speech recognition models](https://img.shields.io/badge/models-Moonshine_%2B_Whisper-8B428E?style=flat-square)](#models)
 ![Windows acceleration](https://img.shields.io/badge/GPU-AMD_%2B_NVIDIA-527500?style=flat-square)
 
-[Download](#download) · [Quick start](#quick-start) · [Models](#models) · [Updates](#updates) · [Privacy](#privacy) · [Build](#build-from-source)
+[**Download for CPU + AMD**](https://github.com/saroo98/local-dictation/releases/latest/download/Local-Dictation-x64-CPU.exe) · [**Download for NVIDIA**](https://github.com/saroo98/local-dictation/releases/latest/download/Local-Dictation-x64-NVIDIA.exe)
+
+[Quick start](#quick-start) · [Models](#models) · [Benchmarks](#measured-performance) · [Updates](#updates) · [Privacy](#privacy) · [Build](#build-from-source)
 
 </div>
 
-Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd>, say a sentence, then press the shortcut again. Local Dictation transcribes your speech on your PC and tries to paste the text into the active field. You can also start and stop with one click on the floating microphone.
+**Local Dictation** brings offline voice typing to Windows. Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd> to dictate, then press it again to paste into the active text field. Prefer the mouse? The floating microphone stays within reach across apps and monitors.
+
+- ⚡ **Quick replies.** Starter English transcribed one-second clips in a median of **25 ms** on our test CPU. That’s **2.03×** the recognition speed of 0.5.4 on the [same clips](docs/windows-055.md).
+- 🎙️ **Find the right mic.** Speak with the microphone list open to see live levels beside each device. The selected meter follows you into recording.
+- 🔒 **Private by design.** Recognition runs on your PC. Start with the included **32 MB Moonshine Tiny** English model or choose a multilingual **Whisper** model.
+- **Pick up where you left off.** Right-click the bubble for your five latest transcripts. Copy a line or export the whole history as text or Markdown.
 
 ## Download
 
@@ -25,14 +35,14 @@ Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd>, say a sentence, then pres
 | [**CPU + AMD**](https://github.com/saroo98/local-dictation/releases/latest/download/Local-Dictation-x64-CPU.exe) | You use an AMD GPU, prefer CPU dictation or want the smallest download. | System WebView2 |
 | [**NVIDIA**](https://github.com/saroo98/local-dictation/releases/latest/download/Local-Dictation-x64-NVIDIA.exe) | You have a compatible NVIDIA GPU and driver, or need the bundled browser runtime. | CUDA and fixed WebView2 |
 
-Both include **Starter English**, a 32 MB model that works offline on CPU. Both support optional AMD acceleration. The CPU installer may need internet access to set up Microsoft WebView2. The NVIDIA installer is larger because it includes the GPU libraries and a private WebView2 runtime.
+Both editions include **Starter English** for offline CPU dictation and support AMD acceleration. The CPU + AMD installer uses Microsoft WebView2 and can download it during setup. The NVIDIA edition bundles WebView2 and the CUDA libraries for compatible Whisper models.
 
 [Release notes](https://github.com/saroo98/local-dictation/releases/latest) · [SHA-256 checksums](https://github.com/saroo98/local-dictation/releases/latest/download/SHA256SUMS.txt) · [All versions](https://github.com/saroo98/local-dictation/releases)
 
 <details>
 <summary>Verify an installer before running it</summary>
 
-The installers are unsigned. Download from this repository’s GitHub Releases and compare the result with the corresponding line in `SHA256SUMS.txt`. In PowerShell, open the download folder and run the following command, changing the filename for the NVIDIA edition.
+Get the installers directly from GitHub Releases. To verify these unsigned builds, compare the SHA-256 hash with the matching line in `SHA256SUMS.txt`. In PowerShell, open the download folder and run the following command, changing the filename for the NVIDIA edition.
 
 ```powershell
 Get-FileHash -Algorithm SHA256 .\Local-Dictation-x64-CPU.exe
@@ -42,24 +52,34 @@ Get-FileHash -Algorithm SHA256 .\Local-Dictation-x64-CPU.exe
 
 ## Quick start
 
-1. **Install and launch.** Allow microphone access. Use **Recording → Microphone** to select an input or follow the Windows default. Wait for **Idle**.
+1. **Select your microphone.** Launch the app, allow microphone access and open **Recording → Microphone**. Speak and select the input whose meter responds.
 2. **Choose a text field.** Put the cursor in a note, document, chat or other editable field.
 3. **Speak.** Click the bubble or press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd> to start. Repeat to finish.
 4. **Check the result.** If the app shows **Ready to paste**, click the destination. You can also use **Copy last** or recover the text from **History**.
 
-| 🎙️ Control | Action |
+| Control | Action |
 | --- | --- |
 | Click the bubble | Start or stop recording |
-| Drag the bubble | Move it to another position or monitor |
+| Drag the bubble | Move it to any screen edge, over the taskbar or onto another monitor |
+| Window → Move bubble | Click the display preview or use arrow keys, then choose **Move bubble**. Hold Shift for larger steps. **Reset** places the bubble above the taskbar. |
 | Right-click the bubble | Toggle Quick History. Click outside to dismiss it |
 | Settings → Start/Stop Key | Change the global shortcut |
 | History / Exports | Review the last five transcripts or export plain text and Markdown |
-| Hide to tray | Hide all windows while keeping dictation available |
+| Window → Hide to tray | Hide all windows while keeping dictation available |
 | Tray → Quit | Exit the app and its managed backend |
 
-The microphone picker in **Recording** applies immediately. In **Settings**, choose **Save changes** in the bottom bar. Refresh the input list after connecting a new microphone.
+<details>
+<summary>Personalise your workspace and manage saved text</summary>
 
-Closing the main window keeps the app running. Open Local Dictation again to restore the window, then select **Show bubble** if needed.
+**Bubble placement.** The microphone stays above other windows by default, including the taskbar. Change **Settings → Interface → Floating bubble → Always on top** to suit your workspace. Use **Window → Show bubble** to bring it back.
+
+**Settings.** Interface and microphone changes take effect immediately. Use **Save changes** for transcription, output and keyboard shortcuts. An empty **Save Location** uses Documents. Refresh the microphone list after plugging in a new device.
+
+**History.** During a recording, **Previous transcript** keeps the last successful result available with its timestamp. Search filters the visible list. Export and **Clear all history** apply to every saved entry. Clearing also cancels a pending paste.
+
+**Tray.** Closing the main window keeps dictation available. Launch Local Dictation again to restore the window.
+
+</details>
 
 ## Models
 
@@ -70,12 +90,11 @@ Closing the main window keeps the app running. Open Local Dictation again to res
 | **High Accuracy** · Whisper large-v3 | Accuracy-focused transcription with more memory available | CPU, CUDA or AMD Vulkan | Download in Models |
 | **Turbo Q5** · whisper.cpp | Quantized multilingual Whisper | NVIDIA CUDA or AMD Vulkan | [NVIDIA add-on](#optional-turbo-q5-for-nvidia) or AMD download |
 
-Open **Models** to download a model or register a compatible faster-whisper/CTranslate2 folder. Choose the model, input language and device in **Settings**, then save. The app checks the new model before switching.
+Open **Models** to download a model or register a compatible faster-whisper/CTranslate2 folder. Use **Choose model** to open the model setting, then select a model, input language and device and save. The app checks the new model before switching.
 
 - Fresh English profiles use Starter English when Balanced is unavailable. Upgrades keep saved choices.
 - Starter English requires **English (US)**. Use **Auto** or **CPU** for CPU recognition, or **AMD GPU** for DirectML. For automatic language detection, use a multilingual model.
-- With faster-whisper, **Auto** can fall back to CPU if GPU memory runs out. Explicit **CUDA** reports the error.
-- Kurdish uses best-effort language detection. Recognition was poor on the tested Sorani samples.
+- With faster-whisper, **Auto** can switch to CPU when GPU memory is tight. Choose **CUDA** to keep processing on NVIDIA hardware.
 
 ### AMD graphics
 
@@ -85,19 +104,19 @@ Choose **Download for AMD** on the model card, then select the model and **AMD G
 
 Switch away from the active model first. Open **Models**, choose **Delete**, review the files listed in the red confirmation and choose **Delete model**. This includes the model's cached revisions, partial downloads and AMD weights. Other applications sharing the cache may need to download the files again. **Remove from list** preserves external folders and shared aliases. You can download Starter English again from Models.
 
-See [Windows 0.5.0 verification](docs/windows-050.md) for the test matrix, package checks and GPU coverage. Physical AMD hardware is still unverified.
-
 ### Measured performance
 
-The [Windows tests](docs/windows-performance-040.md) used a Core i9-14900K and RTX 4060 Ti. Five launches of each 0.4.0 configuration produced these median times to recording readiness. Performance varies with hardware and cache state.
+**Starter English on CPU** · Windows x64 · Intel Core i9-14900K · median time in milliseconds
 
-| Starter English · CPU | Balanced · CUDA | Turbo Q5 · CUDA |
-| ---: | ---: | ---: |
-| **0.82 s** | **1.85 s** | **0.94 s** |
+| Workload | 0.5.4 | 0.5.5 | Speedup |
+| --- | ---: | ---: | ---: |
+| Recognise one second of English speech | 50.95 | **25.12** | **2.03×** |
+| Decode a full LibriSpeech recording | 207.51 | **109.52** | **1.89×** |
+| Stop recording to saved text, simulated input | 76.95 | **44.93** | **1.71×** |
 
-On 123 recorded English clips, Turbo Q5 took a median **112 ms** versus **213 ms** for Balanced. Its word error rate was 4.19% versus 4.59%. Balanced made fewer errors on the Persian sample.
+Both versions returned identical text on the 72 one-second clips and 73 LibriSpeech recordings. The first two rows time recognition. The last row includes saving history, with simulated microphone and clipboard events. Results vary with hardware and audio.
 
-[English model selection](docs/windows-performance-030.md#why-starter-english-uses-moonshine-tiny) · [233 candidates screened](docs/audit-evidence/english-starter-screen.csv) · [Benchmark data](docs/audit-evidence/windows-performance-040.json)
+[Benchmark methods and accuracy](docs/windows-055.md) · [GPU and startup tests](docs/windows-performance-040.md) · [How we chose Starter English](docs/windows-performance-030.md#why-starter-english-uses-moonshine-tiny) · [233 candidates screened](docs/audit-evidence/english-starter-screen.csv)
 
 ## Updates
 
@@ -107,11 +126,11 @@ Starting with **0.4.1**, the desktop app checks GitHub for the latest stable rel
 - Open the release, download the installer for your edition, finish any pending paste and quit from the tray before installing.
 - To keep the app offline, clear **Check GitHub automatically for updates**. Local transcription works without a connection.
 
-Older versions require a [one-time manual upgrade](#download). The app never installs an update in the background.
+You choose when to install each update. For versions before 0.4.1, use the [latest installer](#download).
 
 ## Privacy
 
-🔒 **Speech stays on your device.** The app processes microphone audio in memory. It does not upload recordings or save them as audio files. You can dictate without an account or a cloud speech service.
+**Speech stays on your device.** Local Dictation processes live microphone audio in memory and saves the resulting text locally. You can start dictating offline as soon as setup is complete.
 
 | Data | Where it goes |
 | --- | --- |
@@ -119,14 +138,14 @@ Older versions require a [one-time manual upgrade](#download). The app never ins
 | Completed text | Local history, the Windows clipboard and the destination you choose |
 | Exports | Your selected folder |
 | Models | Included files, a local folder, the Hugging Face cache or `%LOCALAPPDATA%\Local Dictation Models` |
-| Update checks | Public GitHub release metadata. No audio, transcript, settings or account credentials are sent. |
+| Update checks | GitHub receives a request for public release metadata only. |
 
-Explicit model downloads use the network. Clipboard history and cloud sync depend on your Windows settings. Treat exported files and local history as private. The app has no telemetry or analytics integration.
+Explicit model downloads use the network. Clipboard history and cloud sync depend on your Windows settings. Treat exported files and local history as private.
 
-## Troubleshooting
+## Tips and tools
 
 <details>
-<summary>Recording is unavailable</summary>
+<summary>Restore recording and check microphone access</summary>
 
 If the speech engine stops unexpectedly, Local Dictation tries to bring it back automatically, even in the tray. If **Try again** appears, use it to reconnect. If an installation file is missing, **Get installer** opens the release page.
 
@@ -135,14 +154,14 @@ Check the Windows input device and microphone permissions. Select **Retry resour
 </details>
 
 <details>
-<summary>Text did not paste</summary>
+<summary>Paste a saved transcript into another app</summary>
 
 Choose an editable field. If you switched apps or copied something else, use **Copy last** or right-click the bubble to copy the saved text. Windows may prevent pasting into an elevated application.
 
 </details>
 
 <details>
-<summary>The model failed to load or the app needs less memory</summary>
+<summary>Choose a model for a low-memory PC</summary>
 
 Choose **Starter English** with **English (US)** and **CPU** for English. For multilingual dictation, download a smaller multilingual model and try **Auto** or **CPU**. Turbo Q5 requires either its NVIDIA pack and CUDA build or its AMD download and a compatible GPU.
 
@@ -181,5 +200,7 @@ Install the NVIDIA build and Microsoft Visual C++ x64 runtime first. With the bu
 This installs a separate **1.26 GB** pack in `%LOCALAPPDATA%\Local Dictation Models\Turbo Q5`. Restart the app and choose **Turbo Q5** in Settings. See [add-on details and removal](docs/build.md#optional-turbo-q5-for-nvidia) for prerequisites, pinned sources and removal instructions.
 
 ## Project documentation
+
+[Input levels](docs/windows-051.md) · [Short speech](docs/windows-052.md) · [Bubble placement](docs/windows-053.md) · [Desktop design](docs/impeccable-ui-054.md) · [Windows package tests](docs/windows-050.md)
 
 [Architecture](docs/architecture.md) · [Verification](docs/verification.md) · [Privacy review](docs/release-preparation.md) · [Original audit](docs/audit.md) · [Report a problem](https://github.com/saroo98/local-dictation/issues)

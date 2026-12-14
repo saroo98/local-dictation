@@ -35,7 +35,7 @@ export function StatusPill() {
   const status = pending || disconnected || !state || state.loading ? 'idle' : state.status
   const label = pending
     ? backendLabels[backendStatus.status] ?? backendStatus.status
-    : disconnected ? 'Reconnecting' : !state || state.loading ? 'Loading' : labels[status]
+    : disconnected ? 'Reconnecting' : !state || state.loading ? 'Loading' : status === 'idle' && (state.no_speech || state.speech_unrecognized) ? 'Ready' : labels[status]
 
   return (
     <Badge

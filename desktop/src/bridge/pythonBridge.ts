@@ -137,14 +137,18 @@ export function createPythonBridge(): Bridge {
 
   async function poll(waitForChange = false) {
     if (polling || !visible) return
-    const revision = waitForChange && !inFlight ? currentRevision() : undefined
+    const previous = currentRevision()
+    const revision = waitForChange && !inFlight ? previous : undefined
     polling = revision === undefined ? 'snapshot' : 'waiting'
     const { promise, version } = readState(revision)
     try { await promise } catch { /* Connection failure is published separately. */ }
     finally { polling = undefined }
     if (visible) {
+      const next = currentRevision()
       if (version !== stateVersion && revision === undefined) void poll()
-      else timer = window.setTimeout(() => { timer = undefined; void poll(true) }, currentRevision() === undefined ? 750 : 25)
+      // Listen immediately for rapid transitions, but back off if the backend repeats a revision.
+      else if (previous !== undefined && next !== undefined && next > previous) void poll(true)
+      else timer = window.setTimeout(() => { timer = undefined; void poll(true) }, next === undefined ? 750 : 25)
     }
   }
 
@@ -194,7 +198,8 @@ export function createPythonBridge(): Bridge {
       if (cmd === 'clear-history' && lastState) {
         const historyError = lastState.history_error && lastState.error === lastState.history_error
         publish({
-            ...lastState, latestTranscript: '', waiting_for_target_click: false, history_error: '', no_speech: false,
+          ...lastState, latestTranscript: '', latestTranscriptAt: null, waiting_for_target_click: false, history_error: '',
+          no_speech: false, speech_unrecognized: false,
           error: historyError ? '' : lastState.error,
           status: lastState.status === 'paste-ready' || (lastState.status === 'error' && historyError) ? 'idle' : lastState.status,
         })
@@ -211,6 +216,12 @@ export function createPythonBridge(): Bridge {
         : lastState === initialState
       if (fresh && state && typeof state.recording === 'boolean' && state.recording !== lastState?.recording) {
         publish({ ...state, connected: true, connection_error: undefined })
+        // If the old wait finished before this acknowledgement, skip its remaining retry delay.
+        if (timer !== undefined && currentRevision() !== undefined) {
+          window.clearTimeout(timer)
+          timer = undefined
+          void poll(true)
+        }
       } else refreshVisibleState()
     }
   }
@@ -240,8 +251,8 @@ export function createPythonBridge(): Bridge {
     getHistory() {
       return callPython<HistoryEntry[]>('get-history')
     },
-    clearHistory() {
-      return action<HistoryEntry[]>('clear-history').then(() => undefined)
+    clearHistory(expectedRevision) {
+      return action<HistoryEntry[]>('clear-history', expectedRevision === undefined ? {} : { expected_revision: expectedRevision }).then(() => undefined)
     },
     exportHistory(format) {
       return callPython<string>('export-history', { format })
@@ -251,6 +262,9 @@ export function createPythonBridge(): Bridge {
     },
     listMicrophones(refresh = false) {
       return callPython<Microphone[]>('list-microphones', { refresh })
+    },
+    getMicrophoneLevels(all) {
+      return invoke<Record<string, number | null>>('microphone_levels', { all })
     },
     deleteModel(choice) {
       return invoke<void>('delete_model', { choice })

@@ -1,15 +1,12 @@
-import { CircleDot, PanelBottomClose } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { openRelease } from '@/app/useAppUpdates'
 import { getBridgeRuntimeLabel } from '@/bridge'
 import { useBridge } from '@/bridge/bridgeContext'
-import { useHistory } from '@/bridge/useHistory'
 import { useRuntimeState } from '@/bridge/useRuntimeState'
 import type { RouteId, RoutePageProps } from '@/app/routes'
 import { MicrophoneSelect } from '@/components/MicrophoneSelect'
-import { BubblePreview } from '@/components/dictation/BubblePreview'
 import { RecordButton } from '@/components/dictation/RecordButton'
 import { RecordingStatusCard } from '@/components/dictation/RecordingStatusCard'
 import { TranscriptPreview } from '@/components/dictation/TranscriptPreview'
@@ -17,14 +14,13 @@ import { PageHeader } from '@/components/shell/PageHeader'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { hideAppToTray, restoreBubbleWindow, showMainWindow } from '@/tauri/windowControls'
+import { showMainWindow } from '@/tauri/windowControls'
 
 export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
   const bridge = useBridge()
   const runtimeLabel = getBridgeRuntimeLabel()
   const { state, backendReady, backendStatus, startBackend } = useRuntimeState()
   const [pending, setPending] = useState(false)
-  const [showPreview, setShowPreview] = useState(runtimeLabel !== 'Local bridge')
   const actionPending = useRef(false)
   const isBrowserMockBackend = backendStatus?.health?.backend_owner === 'browser-mock'
   const isLocalBridge = runtimeLabel === 'Local bridge' || (backendStatus !== null && !isBrowserMockBackend)
@@ -38,7 +34,6 @@ export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
     state.error || (state.recording_ready === false && !state.loading)
   )
   const recordingDisabled = pending || !canReadRuntimeState
-  const { entries } = useHistory(bridge, showPreview && canReadRuntimeState, state?.history_revision)
 
   async function toggleRecording() {
     if (!state || actionPending.current || recordingDisabled || state.loading || state.transcribing || state.recording_ready === false) return
@@ -77,7 +72,7 @@ export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
   }
 
   return (
-    <div className="@container/recording mx-auto min-w-0 max-w-5xl space-y-3 lg:space-y-4">
+    <div className="@container/recording min-w-0 space-y-3 lg:space-y-4">
       {runtimeLabel !== 'Local bridge' && (
         <PageHeader description="Browser preview uses simulated recordings. Open the desktop app to dictate." />
       )}
@@ -143,21 +138,9 @@ export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
           </Card>
         ) : <RecordingStatusCard state={state} mock={!isLocalBridge} />}
       </div>
-      <TranscriptPreview text={state?.latestTranscript ?? ''} onOpenHistory={() => navigate('history')} />
-      {runtimeLabel === 'Local bridge' && (
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => void restoreBubbleWindow().catch(() => toast.error('Could not show the bubble'))}>
-            <CircleDot /> Show bubble
-          </Button>
-          <Button variant="outline" onClick={() => void hideAppToTray().catch(() => toast.error('Could not hide to tray'))}>
-            <PanelBottomClose /> Hide to tray
-          </Button>
-        </div>
-      )}
-      <details open={showPreview} onToggle={(event) => setShowPreview(event.currentTarget.open)}>
-        <summary className="cursor-pointer text-sm font-medium text-muted-foreground">Floating bubble and transcript popover preview</summary>
-        {showPreview && <div className="mt-3 max-w-md"><BubblePreview entries={entries} /></div>}
-      </details>
+      <TranscriptPreview text={state?.latestTranscript ?? ''} timestamp={state?.latestTranscriptAt}
+        previous={Boolean(state?.latestTranscript && (state.recording || state.transcribing || state.no_speech || state.speech_unrecognized || state.status === 'error'))}
+        onOpenHistory={() => navigate('history')} />
     </div>
   )
 }

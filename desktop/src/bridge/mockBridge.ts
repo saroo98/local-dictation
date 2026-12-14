@@ -24,7 +24,7 @@ export function createMockBridge(): Bridge {
   let history: HistoryEntry[] = historyFixtures.map((entry) => ({ ...entry }))
   let state: AppState = {
     recording: false, transcribing: false, waiting_for_target_click: false, status: 'idle',
-    latestTranscript: history[0]?.text ?? '', activeModel: settings.model, activeLanguage: settings.language,
+    latestTranscriptAt: history[0]?.created_at, latestTranscript: history[0]?.text ?? '', activeModel: settings.model, activeLanguage: settings.language,
     connected: true, loading: false, error: '', recording_ready: true, history_revision: 0,
   }
   let transcriptionTimer: number | undefined
@@ -89,10 +89,12 @@ export function createMockBridge(): Bridge {
     },
     async pickExportFolder() { throw new Error(nativeOnly) },
     async getHistory() { return history.map((entry) => ({ ...entry })) },
-    async clearHistory() {
+    async clearHistory(expectedRevision) {
+      if (expectedRevision !== undefined && expectedRevision !== state.history_revision) throw new Error('History changed. Review it before clearing.')
       history = []
       emit({
-        ...state, latestTranscript: '', waiting_for_target_click: false,
+        ...state, latestTranscript: '', latestTranscriptAt: null, waiting_for_target_click: false,
+        no_speech: false, speech_unrecognized: false,
         status: state.status === 'paste-ready' ? 'idle' : state.status,
         history_revision: (state.history_revision ?? 0) + 1,
       })
@@ -104,6 +106,9 @@ export function createMockBridge(): Bridge {
       })).sort((a, b) => order === 'Speed' ? a.speed_rank - b.speed_rank : a.accuracy_rank - b.accuracy_rank)
     },
     async listMicrophones() { return [{ id: 'preview', name: 'Preview microphone' }] },
+    async getMicrophoneLevels(all): Promise<Record<string, number | null>> {
+      return all ? { selected: 0.55, default: 0.55, preview: 0.3 } : { selected: 0.55 }
+    },
     async deleteModel(choice) {
       requireIdle()
       const model = allModels().find((item) => item.tier === choice)
@@ -165,7 +170,7 @@ export function createMockBridge(): Bridge {
         const text = 'Mock transcript created at ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + '.'
         history = [{ text, created_at: new Date().toISOString() }, ...history].slice(0, 5)
         emit({ ...state, recording: false, transcribing: false, waiting_for_target_click: true,
-          status: 'paste-ready', latestTranscript: text, history_revision: (state.history_revision ?? 0) + 1 })
+          status: 'paste-ready', latestTranscript: text, latestTranscriptAt: history[0]?.created_at, history_revision: (state.history_revision ?? 0) + 1 })
       }, 1500)
     },
     async toggleRecording() { if (state.recording) await this.stopRecording(); else await this.startRecording() },
