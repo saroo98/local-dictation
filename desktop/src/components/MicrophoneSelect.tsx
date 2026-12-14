@@ -127,7 +127,7 @@ export function MicrophoneSelect({ value, activeValue, onChange, disabled }: Pro
   const busy = disabled || saving || !available || state?.loading || state?.recording || state?.transcribing
   const all = open && !busy
   const managed = backendStatus?.owned !== false || backendStatus.health?.backend_owner === 'browser-mock'
-  const monitor = managed && available && !!state && !state.loading && current !== undefined
+  const monitor = managed && available && !!state && !state.paused && !state.loading && current !== undefined
     && (all || (inView && !missing && !staged))
   const levels = useLevels(bridge, monitor, all, active)
 

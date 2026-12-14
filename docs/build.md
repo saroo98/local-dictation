@@ -119,6 +119,18 @@ cargo fmt --check
 cargo test --locked
 ```
 
+To check the bubble after building the frontend, run the following from the
+repository root with Chrome Headless Shell on your PATH.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\check-bubble-edge.py chrome-headless-shell.exe
+```
+
+This renders the browser mock at eight display scales against transparent,
+light and dark backgrounds. It checks symmetry, smooth shading and colour
+blending at the rim. Rust tests separately check the Windows hit region and
+window movement flags. A live desktop check still covers the final composition.
+
 See [the 0.2.0 audit and benchmarks](windows-performance.md) for test
 results and reproduction steps. Live microphone speech, a physical keyboard,
 other display scales and clean-machine installations need separate acceptance.

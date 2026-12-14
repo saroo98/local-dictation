@@ -38,10 +38,10 @@ use windows_sys::Win32::{
             CallNextHookEx, EnumChildWindows, GetAncestor, GetWindowLongPtrW, GetWindowRect,
             GetWindowThreadProcessId, PostMessageW, RemovePropW, SetPropW, SetWindowPos,
             SetWindowsHookExW, UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, GWLP_HINSTANCE,
-            HC_ACTION, HHOOK, HWND_TOP, MA_NOACTIVATE, MSLLHOOKSTRUCT, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, WH_MOUSE_LL, WM_CLOSE, WM_CREATE, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
-            WM_MOUSEACTIVATE, WM_NCDESTROY, WM_PARENTNOTIFY, WM_RBUTTONDOWN, WM_SHOWWINDOW,
-            WM_XBUTTONDOWN,
+            HC_ACTION, HHOOK, HWND_TOP, MA_NOACTIVATE, MSLLHOOKSTRUCT, SWP_NOACTIVATE,
+            SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE, WH_MOUSE_LL, WINDOWPOS, WM_CLOSE, WM_CREATE,
+            WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_PARENTNOTIFY,
+            WM_RBUTTONDOWN, WM_SHOWWINDOW, WM_WINDOWPOSCHANGING, WM_XBUTTONDOWN,
         },
     },
 };
@@ -416,6 +416,14 @@ unsafe extern "system" fn utility_window_proc(
         // Keep the pointer event while preserving the external editor's activation.
         return MA_NOACTIVATE as LRESULT;
     }
+    if message == WM_WINDOWPOSCHANGING && bubble == 0 && GetAncestor(hwnd, GA_ROOT) == hwnd {
+        // Do not copy a stale backing surface under the translucent rim on
+        // move or DPI change. Leave the child webview and popover alone.
+        let pos = &mut *(lparam as *mut WINDOWPOS);
+        if pos.flags & (SWP_NOMOVE | SWP_NOSIZE) != (SWP_NOMOVE | SWP_NOSIZE) {
+            pos.flags |= SWP_NOCOPYBITS;
+        }
+    }
     if message == WM_PARENTNOTIFY && wparam as u16 == WM_CREATE as u16 {
         install_child_guard(lparam as HWND, 0);
     }
@@ -447,9 +455,8 @@ pub(crate) fn shape_bubble(hwnd: HWND) -> Result<(), String> {
         if GetWindowRect(hwnd, &mut rect) == 0 {
             return Err(last_error("Could not measure bubble"));
         }
-        // SetWindowRgn clips drawing as well as input. A GDI ellipse cuts off
-        // partially covered pixels, especially at the right and bottom. Keep
-        // every pixel touched by the circle and let WebView2 blend its edge.
+        // Keep the hit region symmetric at fractional DPI. The webview fades
+        // to zero inside this boundary, so the binary clip never cuts the rim.
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
         if width <= 0 || height <= 0 {
@@ -458,10 +465,9 @@ pub(crate) fn shape_bubble(hwnd: HWND) -> Result<(), String> {
         let radius = f64::from(height) / 2.0;
         let mut rows = Vec::with_capacity(height as usize * 4);
         for y in 0..height {
-            // Widest span of the circle within this one-pixel row.
-            let dy = ((f64::from(y) + 0.5 - radius).abs() - 0.5).max(0.0);
+            let dy = f64::from(y) + 0.5 - radius;
             let span = (radius * radius - dy * dy).sqrt() * f64::from(width) / f64::from(height);
-            let left = (f64::from(width) / 2.0 - span).floor() as i32;
+            let left = (f64::from(width) / 2.0 - span).round() as i32;
             let right = width - left;
             rows.extend([
                 POINT { x: left, y },
@@ -564,10 +570,13 @@ mod tests {
             assert!(!hwnd.is_null());
             for (order, pinned, size) in [
                 (HWND_TOPMOST, true, 44),
+                (HWND_NOTOPMOST, false, 53),
                 (HWND_NOTOPMOST, false, 55),
                 (HWND_TOPMOST, true, 66),
                 (HWND_NOTOPMOST, false, 77),
                 (HWND_TOPMOST, true, 88),
+                (HWND_NOTOPMOST, false, 110),
+                (HWND_TOPMOST, true, 132),
             ] {
                 assert_ne!(
                     SetWindowPos(hwnd, order, 0, 0, size, size, SWP_NOACTIVATE),
@@ -577,9 +586,14 @@ mod tests {
                 raise_bubble(hwnd).unwrap();
                 let region = CreateRectRgn(0, 0, 0, 0);
                 assert_ne!(GetWindowRgn(hwnd, region), 0);
-                // Distance from the circle center to the nearest point in each
-                // pixel, in half-pixels so the odd DPI sizes are exact too.
-                let distance = |p: i32| ((2 * p + 1 - size).abs() - 1).max(0);
+                // The old outer fringe exposed white pixels at these locations.
+                if size == 44 {
+                    for (x, y) in [(2, 10), (1, 12), (0, 28)] {
+                        assert_eq!(PtInRegion(region, x, y), 0);
+                    }
+                }
+                // Compare pixel centers in half-pixel units for odd sizes too.
+                let distance = |p: i32| 2 * p + 1 - size;
                 for y in 0..size {
                     for x in 0..size {
                         assert_eq!(
@@ -686,6 +700,20 @@ mod tests {
             assert!(!new_child.is_null());
             let marker = wide(OsStr::new("LocalDictationNativeWindow")).unwrap();
             assert_eq!(GetPropW(parent, marker.as_ptr()) as usize, 1);
+            for (hwnd, flags, discard) in [
+                (parent, SWP_NOSIZE, true),
+                (parent, SWP_NOMOVE, true),
+                (parent, SWP_NOSIZE | SWP_NOMOVE, false),
+                (child, SWP_NOSIZE, false),
+            ] {
+                let mut pos = WINDOWPOS {
+                    hwnd,
+                    flags,
+                    ..Default::default()
+                };
+                SendMessageW(hwnd, WM_WINDOWPOSCHANGING, 0, (&mut pos as *mut _) as isize);
+                assert_eq!(pos.flags & SWP_NOCOPYBITS != 0, discard);
+            }
             assert_eq!(
                 SendMessageW(parent, WM_MOUSEACTIVATE, parent as usize, 0),
                 MA_NOACTIVATE as isize

@@ -116,6 +116,8 @@ body,
   height: 100%;
 }
 
+/* Utility windows must be clear even before React identifies the surface. */
+html:not([data-surface]) body,
 html[data-surface="bubble"],
 html[data-surface="bubble"] body,
 html[data-surface="bubble"] #root,
@@ -124,6 +126,21 @@ html[data-surface="quick-popover"] body,
 html[data-surface="quick-popover"] #root {
   background: transparent;
   overflow: hidden;
+}
+
+/* The native hit region ends at the pixel centers inside the circle. Fade
+   inward over about one physical pixel so no visible edge gets clipped. */
+.bubble-disc {
+  --rim: 1.2px;
+  mask-image: radial-gradient(ellipse closest-side, black calc(100% - var(--rim)), transparent 100%);
+}
+
+@media (min-resolution: 1.5dppx) {
+  .bubble-disc { --rim: 0.8px; }
+}
+
+@media (min-resolution: 2dppx) {
+  .bubble-disc { --rim: 0.55px; }
 }
 
 body {

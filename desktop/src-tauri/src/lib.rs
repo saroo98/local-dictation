@@ -324,9 +324,10 @@ fn request_timeout(request: &str) -> Result<Duration, String> {
     let envelope: serde_json::Value = serde_json::from_str(request)
         .map_err(|error| format!("Local bridge request is invalid JSON: {error}"))?;
     match envelope.get("cmd").and_then(serde_json::Value::as_str) {
-        Some("set-settings" | "retry-resources" | "list-microphones" | "delete-model") => {
-            Ok(RESOURCE_LOAD_TIMEOUT)
-        }
+        Some(
+            "set-settings" | "retry-resources" | "list-microphones" | "delete-model"
+            | "pause-dictation" | "resume-dictation",
+        ) => Ok(RESOURCE_LOAD_TIMEOUT),
         Some(_) => Ok(CONTROL_TIMEOUT),
         None => Err("Local bridge request requires a string command.".to_string()),
     }
@@ -2100,7 +2101,12 @@ pub fn run() {
                 }
             }
             #[cfg(windows)]
-            if label == BUBBLE_WINDOW_LABEL && matches!(event, WindowEvent::Resized(_)) {
+            if label == BUBBLE_WINDOW_LABEL
+                && matches!(
+                    event,
+                    WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+                )
+            {
                 if let Ok(hwnd) = window.hwnd() {
                     let _ = windows_native::shape_bubble(hwnd.0 as _);
                 }
@@ -2740,6 +2746,8 @@ mod tests {
         }
         assert_eq!(bubble["alwaysOnTop"], true);
         assert_eq!(bubble["focusable"], false);
+        assert_eq!(bubble["transparent"], true);
+        assert_eq!(bubble["backgroundColor"], serde_json::json!([0, 0, 0, 0]));
         let popover = windows
             .iter()
             .find(|w| w["label"] == QUICK_POPOVER_WINDOW_LABEL)
@@ -2749,6 +2757,7 @@ mod tests {
         assert_eq!(popover["minWidth"], popover["width"]);
         assert_eq!(popover["minHeight"], popover["height"]);
         assert_eq!(popover["focusable"], false);
+        assert_eq!(popover["transparent"], true);
     }
 
     #[test]

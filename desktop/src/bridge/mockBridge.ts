@@ -156,6 +156,7 @@ export function createMockBridge(): Bridge {
     },
     async startRecording() {
       requireIdle()
+      if (state.paused) throw new Error('Resume dictation first.')
       cancelTranscription()
       emit({ ...state, recording: true, transcribing: false, waiting_for_target_click: false, status: 'recording', error: '' })
     },
@@ -174,6 +175,10 @@ export function createMockBridge(): Bridge {
       }, 1500)
     },
     async toggleRecording() { if (state.recording) await this.stopRecording(); else await this.startRecording() },
+    async setPaused(paused) {
+      requireIdle()
+      emit({ ...state, paused, recording_ready: !paused, waiting_for_target_click: false, status: 'idle' })
+    },
     async retryResources() {
       requireIdle()
       cancelTranscription()

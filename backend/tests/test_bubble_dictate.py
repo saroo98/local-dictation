@@ -1487,42 +1487,28 @@ class SettingsApplyTests(unittest.TestCase):
         self.assertEqual(bubble_dictate.SETTINGS["model"], "Repo Custom")
 
     def test_json_control_set_settings_reloads_model_when_device_mode_changes(self) -> None:
-        original_settings = dict(bubble_dictate.SETTINGS)
-        requested = {
-            **bubble_dictate.settings.DEFAULT_SETTINGS,
-            "model": original_settings.get("model", "Balanced"),
-            "device_mode": "cpu",
-        }
-
-        class ImmediateThread:
-            def __init__(self, target=None, args=(), kwargs=None, daemon=None) -> None:
-                self.target = target
-                self.args = args
-                self.kwargs = kwargs or {}
-
-            def start(self) -> None:
-                if self.target:
-                    self.target(*self.args, **self.kwargs)
-
-        try:
-            bubble_dictate.SETTINGS = {**original_settings, "device_mode": "auto"}
-            with (
-                patch.object(bubble_dictate.settings, "save_settings"),
-                patch.object(bubble_dictate, "restart_hotkey_listener"),
-                patch.object(bubble_dictate, "redraw_bubble_current_state"),
-                patch.object(bubble_dictate, "refresh_settings_panel"),
-                patch.object(bubble_dictate, "build_model", return_value=(object(), "cpu")) as reload_model,
-                patch.object(bubble_dictate.threading, "Thread", ImmediateThread),
-            ):
-                response = bubble_dictate.handle_control_command(
-                    json.dumps({"cmd": "set-settings", "args": {"settings": requested}})
-                )
-        finally:
-            bubble_dictate.SETTINGS = original_settings
+        profile = {**bubble_dictate.settings.DEFAULT_SETTINGS, "device_mode": "auto", "hotkey": "<alt>+z"}
+        with (
+            patch.object(bubble_dictate, "SETTINGS", profile),
+            patch.object(bubble_dictate, "model", object()),
+            patch.object(bubble_dictate, "active_device", "cuda"),
+            patch.object(bubble_dictate, "operation_error", ""),
+            patch.object(bubble_dictate.settings, "save_settings"),
+            patch.object(bubble_dictate, "start_hotkey_listener") as start_listener,
+            patch.object(bubble_dictate, "_open_microphone") as open_microphone,
+            patch.object(bubble_dictate, "redraw_bubble_current_state"),
+            patch.object(bubble_dictate, "build_model", return_value=(object(), "cpu")) as reload_model,
+        ):
+            response = bubble_dictate.handle_control_command(
+                json.dumps({"cmd": "set-settings", "args": {"settings": {"device_mode": "cpu"}}})
+            )
 
         payload = json.loads(response)
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["data"]["device_mode"], "cpu")
+        self.assertEqual(payload["data"]["hotkey"], profile["hotkey"])
+        start_listener.assert_not_called()
+        open_microphone.assert_not_called()
         self.assertEqual(reload_model.call_args.args[0]['device_mode'], 'cpu')
 
 

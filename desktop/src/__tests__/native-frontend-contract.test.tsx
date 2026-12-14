@@ -49,6 +49,16 @@ describe('native frontend contracts with controlled native calls', () => {
   beforeEach(() => { invokeMock.mockReset(); emitMock.mockClear(); movedMock.mockReset(); movedMock.mockResolvedValue(() => {}); handlers.clear(); localStorage.clear() })
   afterEach(() => { vi.useRealTimers() })
 
+  it('pauses and resumes capture through the live bridge without restarting the engine', async () => {
+    invokeMock.mockResolvedValue(JSON.stringify({ ok: true, data: { accepted: true } }))
+    const bridge = createPythonBridge()
+    await bridge.setPaused(true)
+    await bridge.setPaused(false)
+    expect(invokeMock.mock.calls.map(([command, { request }]) => [command, JSON.parse(request).cmd])).toEqual([
+      ['bridge_call', 'pause-dictation'], ['bridge_call', 'resume-dictation'],
+    ])
+  })
+
   it('starts no state poll in a hidden native window and refreshes on show', async () => {
     vi.useFakeTimers()
     const state = await createMockBridge().getState()

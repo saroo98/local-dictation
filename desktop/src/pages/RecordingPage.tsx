@@ -27,9 +27,10 @@ export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
   const canReadRuntimeState = backendReady && state !== null && state.connected !== false
   const reconnecting = backendReady && state?.connected === false
   const preparing = !backendStatus || backendStatus.status === 'starting' || reconnecting
-  const paused = backendStatus?.status === 'not_running'
+  const capturePaused = canReadRuntimeState && state?.paused
+  const paused = backendStatus?.status === 'not_running' || capturePaused
   const stopping = backendStatus?.status === 'stopping'
-  const showConnection = !backendReady || reconnecting
+  const showConnection = !backendReady || reconnecting || capturePaused
   const showRecordingAlert = !showConnection && state && (
     state.error || (state.recording_ready === false && !state.loading)
   )
@@ -63,11 +64,15 @@ export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
   }
 
   async function reconnect() {
-    if (!startBackend || actionPending.current) return
+    if (actionPending.current) return
     actionPending.current = true
     setPending(true)
-    try { await startBackend() }
-    catch { /* The provider updates the recovery card. */ }
+    try {
+      if (capturePaused) await bridge.setPaused(false)
+      else await startBackend?.()
+    } catch {
+      if (capturePaused) toast.error('Couldn’t resume. Check your microphone and try again.')
+    }
     finally { actionPending.current = false; setPending(false) }
   }
 
@@ -128,7 +133,7 @@ export function RecordingPage({ onNavigate }: RoutePageProps = {}) {
                       : 'Try again. If the problem continues, reinstall Local Dictation to restore missing files.'}
                   </p>}
                   <div className="flex flex-wrap gap-2">
-                    <Button disabled={pending} onClick={() => void reconnect()}>{paused ? 'Resume dictation' : 'Try again'}</Button>
+                  <Button disabled={pending || !!capturePaused && !!state?.loading} onClick={() => void reconnect()}>{paused ? 'Resume dictation' : 'Try again'}</Button>
                     {backendStatus.status === 'error' &&
                       <Button variant="outline" onClick={() => void openRelease()}>Get installer</Button>}
                   </div>

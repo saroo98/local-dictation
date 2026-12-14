@@ -209,7 +209,7 @@ class ControlCommandRouterTests(unittest.TestCase):
         actions = FakeControlActions()
         router = ControlCommandRouter(actions)
 
-        for command in ("start-recording", "stop-recording", "toggle-recording"):
+        for command in ("start-recording", "stop-recording", "toggle-recording", "pause-dictation", "resume-dictation"):
             response = json.loads(router.handle(json.dumps({"cmd": command, "args": {}})))
             self.assertEqual(response, {"ok": True, "data": actions.results["recording_action"]})
 
@@ -219,6 +219,8 @@ class ControlCommandRouterTests(unittest.TestCase):
                 ("recording_action", "start-recording"),
                 ("recording_action", "stop-recording"),
                 ("recording_action", "toggle-recording"),
+                ("recording_action", "pause-dictation"),
+                ("recording_action", "resume-dictation"),
             ],
         )
 

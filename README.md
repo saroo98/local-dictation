@@ -63,6 +63,7 @@ Get-FileHash -Algorithm SHA256 .\Local-Dictation-x64-CPU.exe
 | Drag the bubble | Move it to any screen edge, over the taskbar or onto another monitor |
 | Window → Move bubble | Click the display preview or use arrow keys, then choose **Move bubble**. Hold Shift for larger steps. **Reset** places the bubble above the taskbar. |
 | Right-click the bubble | Toggle Quick History. Click outside to dismiss it |
+| Quick History → Pause / Resume | Release the microphone and suspend dictation while keeping the model loaded. Resume when you're ready to speak again. |
 | Settings → Start/Stop Key | Change the global shortcut |
 | History / Exports | Review the last five transcripts or export plain text and Markdown |
 | Window → Hide to tray | Hide all windows while keeping dictation available |
@@ -156,7 +157,9 @@ Check the Windows input device and microphone permissions. Select **Retry resour
 <details>
 <summary>Paste a saved transcript into another app</summary>
 
-Choose an editable field. If you switched apps or copied something else, use **Copy last** or right-click the bubble to copy the saved text. Windows may prevent pasting into an elevated application.
+When the bubble turns blue, click the destination. Local Dictation checks the editor, the foreground window and the clipboard before pasting. For a game or custom editor that hides its text cursor, focus the input first, then **Shift+click** inside it and release Shift promptly. This explicitly requests a paste in the focused surface. The app leaves sending the message to you.
+
+Use **Copy last** or right-click the bubble to copy saved text when an app handles paste differently. Pausing cancels the pending paste and keeps your transcript in History.
 
 </details>
 
