@@ -12,11 +12,44 @@ does not notify users of a new stable version.
 
 Eligible users see one notice per new version after a successful check with
 the main window visible. **Help/About → Check for updates** works immediately
-and also works when automatic checks are disabled. The app opens the release
-page in the browser so users can choose an installer. No update server,
+and also works when automatic checks are disabled. From 0.6.0 the app opens
+the matching installer in the browser. No update server,
 access token or configuration change in previous installations is needed.
 
-## Prepare the build
+## Release from PowerShell
+
+Set the version in all three files below, run the checks, review the source
+and merge to `master`. Start in a clean checkout with the CUDA dependencies,
+a signed fixed WebView2 runtime and the normal build tools installed.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\release.py build
+.\.venv\Scripts\python.exe scripts\release.py check
+```
+
+The build saves both installers and checksums in `build/release-<version>`.
+Test both packages, including an upgrade with saved settings and history.
+Verify the startup opt-out survives. Follow the publication review below.
+The next steps use your GitHub Git credential or a token in `GH_TOKEN` or
+`GITHUB_TOKEN` with repository contents write permission.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\release.py draft
+```
+
+This creates the public tag and a draft with generated notes. Review the notes
+at the printed URL. Rerun `draft` to upload missing files after an interruption.
+Remove any failed or mismatched upload from the draft before retrying.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\release.py publish
+```
+
+Publish checks the commit, tag and asset hashes before making the draft
+the latest stable release. It then checks GitHub's public latest endpoint.
+If propagation is delayed, inspect the public release before trying again.
+
+## Manual alternative
 
 1. Set the same version in `desktop/src-tauri/tauri.conf.json`, `Cargo.toml`
    and the application entry in `Cargo.lock`. Run the [checks](build.md#checks).
