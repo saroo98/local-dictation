@@ -61,7 +61,7 @@ def speech_crops(samples: np.ndarray, spans: list[dict]):
             previous = kept
 
 
-def amd_adapter():
+def graphics_vendors():
     """DirectML device IDs use DXGI EnumAdapters order, including integrated graphics."""
     from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
     from ctypes import POINTER, Structure, byref, c_size_t, c_uint, c_wchar, windll
@@ -89,12 +89,21 @@ def amd_adapter():
     if windll.dxgi.CreateDXGIFactory(byref(Factory._iid_), byref(factory)) != 0:
         raise RuntimeError("Windows could not enumerate graphics adapters.")
     from _ctypes import COMError
+    vendors = []
     for index in range(64):
         try:
             adapter = factory.EnumAdapters(index)
-        except COMError:
+        except COMError as exc:
+            if exc.hresult & 0xffffffff != 0x887A0002:  # DXGI_ERROR_NOT_FOUND ends enumeration.
+                raise
             break
-        if adapter.GetDesc().vendor == 0x1002:
+        vendors.append(adapter.GetDesc().vendor)
+    return vendors
+
+
+def amd_adapter():
+    for index, vendor in enumerate(graphics_vendors()):
+        if vendor == 0x1002:
             return index
     raise RuntimeError("No compatible AMD graphics card found. Choose Auto or CPU.")
 

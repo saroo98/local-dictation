@@ -96,9 +96,11 @@ class Turbo:
         folder = pack_dir()
         self._launch(folder, str(cuda_dir()))
 
+    executable = "turbo-worker.exe"
+
     def _launch(self, folder, *args):
         self.worker = subprocess.Popen(
-            [str(folder / "turbo-worker.exe"), *args], cwd=folder,
+            [str(folder / self.executable), *args], cwd=folder,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )

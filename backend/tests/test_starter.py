@@ -17,6 +17,7 @@ class StarterTests(unittest.TestCase):
         values = dict(app.settings.DEFAULT_SETTINGS, model="Starter English")
         with (
             patch.object(app.settings, "local_model_path", return_value=Path("models")),
+            patch.object(app, "graphics_vendors", return_value=[]),
             patch.object(app, "StarterEnglish") as create,
             patch.object(app.os, "cpu_count", return_value=2),
             patch.object(app, "make_model") as whisper,

@@ -4,7 +4,8 @@
 | --- | --- |
 | `backend/bubble_dictate.py` | Audio, inference, state, paste, control server and legacy Tk interface |
 | `backend/settings.py` | Settings validation, models, local availability and exports |
-| `backend/starter.py` | English Moonshine Tiny inference on CPU and long recording segmentation |
+| `backend/starter.py` | Moonshine Tiny inference on CPU or AMD DirectML, DXGI adapter enumeration and long recording segmentation |
+| `backend/tiny_asr.py`, `scripts/tinyasr/` | Pinned optional language packs and a separate CPU worker using the existing local speech pipe |
 | `backend/turbo.py` | Optional NVIDIA worker discovery, private pipes, readiness and cleanup |
 | `scripts/prepare-turbo.py`, `scripts/turbo-worker.cpp` | Pinned add-on installation and resident whisper.cpp inference |
 | `scripts/prepare-starter.py` | Pinned English model staging, SHA-256 verification and licenses |
@@ -73,8 +74,14 @@ Hiding the window cancels the timer. Help/About also supports manual checks
 and an opt-out. The webview stores the preference, last success time, available
 version and last notified version locally. The request omits credentials and
 referrer, refuses redirects and times out after ten seconds. No text, settings
-or audio are included. A native command opens the fixed GitHub Releases URL
-in the default browser. Installation remains a user action.
+or audio are included. A native command opens the fixed GitHub release or installer
+URL in the default browser. Installed CUDA or fixed WebView2 resources identify
+the NVIDIA edition. Installation remains a user action.
+
+Fresh Windows installs register the quoted desktop executable with `--startup`
+under the current user's Run key. Only the main window can toggle this entry.
+Sign-in hides the main window. A normal upgrade can run the uninstaller first,
+so the uninstall hook remembers an opt-out in the existing product key.
 
 ## Recording and transcription
 
@@ -100,6 +107,28 @@ temporary input streams, serialized with driver changes and released on close
 or after 1.5 seconds without a request. The callback keeps only a peak and a
 timestamp. The desktop receives levels on a −72 to 0 dBFS scale, with missing
 readings distinguished from measured silence. No meter audio enters history.
+
+Auto checks DXGI vendors before attempting CUDA. On Radeon it tries DirectML
+for Starter and the installed Vulkan model for Whisper. When both GPUs and
+both Whisper packs are available, NVIDIA retains priority. A failed AMD
+initialization can retry standard weights when available.
+
+TinyASR downloads the selected pack and its voice activity detector into a
+per-user folder. The sidecar checks pinned hashes before starting the worker.
+Audio and text stay on local pipes. Each pack is independently removable.
+
+For English Full and Kurdish Full, `backend/tiny_asr_fp32.py` verifies the
+original [TinyASR checkpoints](https://huggingface.co/TelegramMessenger/TinyASR/tree/fd84d0d9d53869464859e521b7e783ddae89f056/checkpoints/float32),
+configuration and tokens. It streams the inference tensors into an unquantized
+TZF file and checks the final digest before replacing the local model. This
+keeps the same CPU worker and avoids a training framework at runtime.
+The English option restricts the multilingual checkpoint to English.
+Both Kurdish packs use automatic dialect selection unless the user selects
+Sorani or Kurmanji. The worker preloads the requested dialect and follows the
+per-recording codes `ckb` and `kmr` when settings change. Sorani mode reserves
+Latin letters for Kurmanji and reduces the blank bias in memory to retain
+short utterances. Both pinned packs share the same token layout and bias.
+Recheck these fields, both scripts and output hashes when changing either pack.
 
 Normal speech keeps the trained input window and decoding options. Auto mode
 can retry CUDA startup with lower-memory weights or fall back to CPU. If a

@@ -66,6 +66,8 @@ describe('stable desktop releases', () => {
     expect(toast).toHaveBeenCalledTimes(2)
     await openRelease()
     expect(invoke).toHaveBeenCalledWith('open_latest_release')
+    await openRelease(true)
+    expect(invoke).toHaveBeenCalledWith('open_latest_release', { download: true })
   })
 
   it('preserves opt-out, allows manual checks and keeps the last known update offline', async () => {

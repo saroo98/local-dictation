@@ -365,7 +365,8 @@ class ControlBridgeTests(unittest.TestCase):
                 bubble_dictate.control_set_settings({"settings": {"language": "Auto Detect"}})
             save.assert_not_called()
             starter = bubble_dictate.StarterEnglish.__new__(bubble_dictate.StarterEnglish)
-            with patch.object(bubble_dictate, "model", starter), patch.object(bubble_dictate, "build_model") as build:
+            with (patch.object(bubble_dictate, "model", starter), patch.object(bubble_dictate, "build_model") as build,
+                  patch.object(bubble_dictate, "graphics_vendors", return_value=[])):
                 for mode in ("cpu", "auto"):
                     bubble_dictate.control_set_settings({"settings": {"device_mode": mode}})
                 build.assert_not_called()
@@ -1528,6 +1529,7 @@ class ModelLoadingDeviceTests(unittest.TestCase):
         cpu_model = object()
 
         with (
+            patch.object(bubble_dictate, "graphics_vendors", return_value=[0x10DE]),
             patch.object(bubble_dictate, "make_cuda_model", return_value=cuda_model) as make_cuda,
             patch.object(bubble_dictate, "make_cpu_model", return_value=cpu_model) as make_cpu,
             patch.object(bubble_dictate, "warm_up_model", side_effect=[RuntimeError("cuda failed"), None]),

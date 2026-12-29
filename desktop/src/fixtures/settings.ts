@@ -17,7 +17,7 @@ export const defaultSettings: Settings = {
 export const languageChoices = ['English (US)', 'Auto Detect', 'Kurdish', 'Persian', 'Arabic']
 export const textFormatChoices = ['Plain Text', 'Markdown (.md)']
 export const deviceModeChoices = [
-  { label: 'Auto (CUDA -> CPU)', value: 'auto' },
+  { label: 'Auto', value: 'auto' },
   { label: 'CUDA (NVIDIA only)', value: 'cuda' },
   { label: 'CPU only', value: 'cpu' },
   { label: 'AMD GPU', value: 'amd' },

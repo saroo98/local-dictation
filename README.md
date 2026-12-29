@@ -52,6 +52,8 @@ Get-FileHash -Algorithm SHA256 .\Local-Dictation-x64-CPU.exe
 
 ## Quick start
 
+Leave the launch option checked to open Local Dictation when setup finishes. On fresh installs, the bubble and tray start at Windows sign-in. Change this in **Settings → Start with Windows**.
+
 1. **Select your microphone.** Launch the app, allow microphone access and open **Recording → Microphone**. Speak and select the input whose meter responds.
 2. **Choose a text field.** Put the cursor in a note, document, chat or other editable field.
 3. **Speak.** Click the bubble or press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd> to start. Repeat to finish.
@@ -87,6 +89,9 @@ Get-FileHash -Algorithm SHA256 .\Local-Dictation-x64-CPU.exe
 | Model | Best fit | Device | Availability |
 | --- | --- | --- | --- |
 | **Starter English** · Moonshine Tiny | Short English messages, quick startup, limited memory | CPU or AMD DirectML | Included |
+| **TinyASR** · English + Persian, Arabic or Kurdish | Compact language packs for offline dictation | CPU | Download in Models |
+| **TinyASR English Full** · FP32 | English dictation with full-precision weights | CPU | 255 MB download |
+| **TinyASR Kurdish Full** · FP32 | Sorani or Kurmanji with a choice of script | CPU | 256 MB download |
 | **Balanced** · Whisper large-v3-turbo | General dictation, multiple languages and automatic detection | CPU, CUDA or AMD Vulkan | Download in Models |
 | **High Accuracy** · Whisper large-v3 | Accuracy-focused transcription with more memory available | CPU, CUDA or AMD Vulkan | Download in Models |
 | **Turbo Q5** · whisper.cpp | Quantized multilingual Whisper | NVIDIA CUDA or AMD Vulkan | [NVIDIA add-on](#optional-turbo-q5-for-nvidia) or AMD download |
@@ -94,12 +99,15 @@ Get-FileHash -Algorithm SHA256 .\Local-Dictation-x64-CPU.exe
 Open **Models** to download a model or register a compatible faster-whisper/CTranslate2 folder. Use **Choose model** to open the model setting, then select a model, input language and device and save. The app checks the new model before switching.
 
 - Fresh English profiles use Starter English when Balanced is unavailable. Upgrades keep saved choices.
-- Starter English requires **English (US)**. Use **Auto** or **CPU** for CPU recognition, or **AMD GPU** for DirectML. For automatic language detection, use a multilingual model.
+- Starter English requires **English (US)**. On Radeon systems **Auto** tries DirectML first. Choose **CPU** to keep recognition on the processor.
+- For [TinyASR](https://github.com/dkaraush/tinyasr), download one pack, then select **Auto** or **CPU** and a language in that pack. **Auto Detect** works within the selected pack. Kurdish supports Sorani and Kurmanji.
+- The **Full** packs use original 32-bit weights. Allow about 550 MB of free space while preparing each download. They use more memory and processing time than the compact packs. **English Full** stays in English even with Auto Detect.
+- Both **TinyASR Kurdish** (37 MB) and **TinyASR Kurdish Full** support **Kurdish (Sorani)** for Kurdish script and **Kurdish (Kurmanji)** for Latin script. Choose the dialect in **Settings → Input Language** for short phrases. **Kurdish** lets the model choose automatically.
 - With faster-whisper, **Auto** can switch to CPU when GPU memory is tight. Choose **CUDA** to keep processing on NVIDIA hardware.
 
 ### AMD graphics
 
-Choose **Download for AMD** on the model card, then select the model and **AMD GPU** in Settings. Starter English uses its bundled files. The seven Whisper choices use separate Vulkan weights. Install a current AMD Windows driver with Vulkan support. Imported CTranslate2 models support CPU and NVIDIA CUDA. Use **Auto** or **CPU** on unsupported systems.
+Choose **Download for AMD** on the model card. On a Radeon PC, **Auto** can select those installed weights. Select **AMD GPU** to request AMD explicitly. Starter English uses its bundled files. The seven Whisper choices use separate Vulkan weights. Install a current AMD Windows driver with Vulkan support. Imported CTranslate2 models support CPU and NVIDIA CUDA.
 
 ### Removing a model
 
@@ -124,7 +132,7 @@ Both versions returned identical text on the 72 one-second clips and 73 LibriSpe
 Starting with **0.4.1**, the desktop app checks GitHub for the latest stable release about once a day while the main window is visible. A new version appears in a dismissible notice and in **Help/About → Version and updates**.
 
 - Select **Check for updates** to check immediately, even if automatic checks are off.
-- Open the release, download the installer for your edition, finish any pending paste and quit from the tray before installing.
+- From **0.6.0**, choose **Download update** in the notice or **Download** in Help/About to get the matching CPU + AMD or NVIDIA installer. **View releases** opens the notes and both editions. Finish any pending paste and quit from the tray before installing.
 - To keep the app offline, clear **Check GitHub automatically for updates**. Local transcription works without a connection.
 
 You choose when to install each update. For versions before 0.4.1, use the [latest installer](#download).

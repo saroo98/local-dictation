@@ -5,6 +5,7 @@ import stat
 from pathlib import Path
 
 import settings
+import tiny_asr
 import starter_assets
 import turbo
 import whisper_vulkan
@@ -38,6 +39,8 @@ def locations(choice, custom):
     # can be unregistered, but do not identify a unique directory to delete.
     if source and (not settings.is_hugging_face_repo_id(source) or source.endswith(".") or "--" in source):
         return []
+    if choice in tiny_asr.PACKS and not source:
+        return [(tiny_asr.model_dir(choice), {tiny_asr.PACKS[choice][0], tiny_asr.VAD[0]})]
     if settings.is_starter_model(choice, custom):
         return [(settings.starter_model_dir(), set(starter_assets.ASSETS) | {"starter.json"})]
     targets = []
@@ -108,7 +111,7 @@ def _cache_removals(root, folder):
 
 def remove(choice, values):
     custom = values["custom_models"]
-    builtins = (*settings.MODEL_CHOICES, settings.STARTER_MODEL, settings.TURBO_MODEL)
+    builtins = (*settings.MODEL_CHOICES, settings.STARTER_MODEL, settings.TURBO_MODEL, *tiny_asr.PACKS)
     if choice not in builtins and not settings.custom_model_source(choice, custom):
         raise ValueError("Unknown model choice.")
     if choice == values["model"]:

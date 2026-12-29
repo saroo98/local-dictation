@@ -94,4 +94,17 @@ export const modelFixtures: ModelInfo[] = [
     speed_rank: 6,
     accuracy_rank: 1,
   },
+  ...[
+    { name: 'English + Persian', file: 'en-fa.tzf.gz', languages: ['English (US)', 'Persian'], size: 31 },
+    { name: 'Arabic', file: 'ar.tzf.gz', languages: ['Arabic'], size: 32 },
+    { name: 'Kurdish', file: 'ku.tzf.gz', languages: ['Kurdish', 'Kurdish (Sorani)', 'Kurdish (Kurmanji)'], size: 37 },
+    { name: 'English Full', file: 'en.tzf', languages: ['English (US)'], size: 255 },
+    { name: 'Kurdish Full', file: 'ku.tzf', languages: ['Kurdish', 'Kurdish (Sorani)', 'Kurdish (Kurmanji)'], size: 256 },
+  ].map(({ name, file, languages, size }, index): ModelInfo => ({
+    tier: 'TinyASR ' + name, model_name: file, tiny_languages: languages,
+    repo_id: 'TelegramMessenger/TinyASR', source_type: 'builtin', custom: false,
+    description: file.endsWith('.tzf') ? 'Full precision (FP32) on CPU.' : 'Offline CPU dictation. Auto Detect stays within this pack.',
+    available: false, size_bytes: 0, size_text: `${size} MB`,
+    cache_dir: cacheDir, revision: 'mock', speed_rank: 1.1 + index / 10, accuracy_rank: 5.1 + ((index + 2) % 5) / 10,
+  })),
 ]

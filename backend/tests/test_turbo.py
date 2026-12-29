@@ -55,6 +55,7 @@ class TurboPackTests(unittest.TestCase):
 
     def test_cuda_only_and_existing_custom_names_keep_their_own_engine(self):
         values = dict(app.settings.DEFAULT_SETTINGS, model="Turbo Q5", device_mode="cpu")
+        self.enterContext(patch.object(app, "graphics_vendors", return_value=[0x10DE]))
         with patch.object(app, "Turbo") as engine, patch.object(app, "make_cpu_model") as cpu, \
                 patch.object(app, "warm_up_model"):
             with self.assertRaisesRegex(ValueError, "NVIDIA"):

@@ -87,7 +87,8 @@ class StartupTests(unittest.TestCase):
 
     def test_only_auto_memory_failure_tries_lower_memory_cuda_before_cpu(self):
         candidate = object()
-        with (patch.object(app, "make_cuda_model", side_effect=RuntimeError("CUDA out of memory")),
+        with (patch.object(app, "graphics_vendors", return_value=[0x10DE]),
+              patch.object(app, "make_cuda_model", side_effect=RuntimeError("CUDA out of memory")),
               patch.object(app, "make_model", return_value=candidate) as smaller,
               patch.object(app, "make_cpu_model") as cpu, patch.object(app, "warm_up_model") as warm):
             self.assertEqual(app.build_model(app.SETTINGS), (candidate, "cuda"))

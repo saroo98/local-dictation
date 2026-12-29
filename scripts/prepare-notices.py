@@ -1,6 +1,8 @@
 """Collect dependency notices from the locked packages, without copying local paths."""
 
 import argparse
+import hashlib
+import zipfile
 from importlib import metadata
 import json
 import os
@@ -10,6 +12,21 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 NOTICES = ("license", "licence", "copying", "notice", "thirdpartynotices")
+
+
+def worker_source(output):
+    root = ROOT / "scripts/tinyasr"
+    cache = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "registry/cache"
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name in ("Cargo.toml", "Cargo.lock", "src/main.rs"):
+            archive.write(root / name, name)
+        for package in tomllib.loads((root / "Cargo.lock").read_text())["package"]:
+            if "checksum" in package:
+                name = f"{package['name']}-{package['version']}.crate"
+                crate = next(cache.glob("index.crates.io-*/" + name))
+                if hashlib.sha256(crate.read_bytes()).hexdigest() != package["checksum"]:
+                    raise RuntimeError(f"Unexpected source for {name}")
+                archive.write(crate, "crates/" + name)
 
 
 def collect(cuda):
@@ -48,11 +65,13 @@ def collect(cuda):
 
     registry = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "registry/src"
     crates = tomllib.loads((desktop / "src-tauri/Cargo.lock").read_text(encoding="utf-8"))["package"]
+    crates += tomllib.loads((ROOT / "scripts/tinyasr/Cargo.lock").read_text(encoding="utf-8"))["package"]
     for index in registry.glob("index.crates.io-*"):
         for crate in crates:
             directory = index / (crate["name"] + "-" + crate["version"])
             if directory.is_dir():
                 folder(crate["name"], directory)
+    texts.setdefault("TinyASR worker (GPL-3.0-or-later). See tinyasr/source.zip. Build with cargo build --release --locked.\nhttps://github.com/saroo98/local-dictation/tree/master/scripts/tinyasr\nhttps://github.com/dkaraush/tinyasr", set()).add("TinyASR worker")
     return "\n\n".join(" + ".join(sorted(names)) + "\n\n" + text for text, names in texts.items())
 
 
@@ -61,10 +80,11 @@ if __name__ == "__main__":
     parser.add_argument("--cuda", action="store_true")
     args = parser.parse_args()
     contents = collect(args.cuda)
-    for name in ["CTranslate2", "onnxruntime", "react", "@fontsource-variable/geist"]:
+    for name in ["CTranslate2", "onnxruntime", "tinyasr", "react", "@fontsource-variable/geist"]:
         if name not in contents:
             raise RuntimeError(f"Missing dependency notice for {name}")
     if ("nvidia-cublas-cu12" in contents) != args.cuda:
         raise RuntimeError("Unexpected CUDA notice selection")
     output = ROOT / "desktop/src-tauri/binaries/_internal/THIRD-PARTY-NOTICES.txt"
+    worker_source(output.parent / "tinyasr/source.zip")
     output.write_text(contents + "\n", encoding="utf-8", newline="\n")

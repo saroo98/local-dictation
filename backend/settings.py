@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import config
 import persistence
 import turbo
+import tiny_asr
 
 SETTINGS_FILE = config.SETTINGS_FILE
 settings_lock = threading.RLock()
@@ -152,7 +153,7 @@ def validate_settings(values: Dict[str, Any], *, registered: Sequence[Dict[str, 
     result = dict(values)
     result["custom_models"] = normalize_custom_models(result.get("custom_models"), registered=registered)
 
-    if result.get("language") not in LANGUAGE_CHOICES:
+    if result.get("language") not in (*LANGUAGE_CHOICES, *tiny_asr.DIALECTS):
         result["language"] = DEFAULT_SETTINGS["language"]
     if result.get("model_order") not in MODEL_ORDER_CHOICES:
         result["model_order"] = DEFAULT_SETTINGS["model_order"]
@@ -165,7 +166,7 @@ def validate_settings(values: Dict[str, Any], *, registered: Sequence[Dict[str, 
     # Preserve a saved local selection so missing files can be reported and restored.
     choice = result.get("model")
     if (
-        choice not in (STARTER_MODEL, TURBO_MODEL)
+        choice not in (STARTER_MODEL, TURBO_MODEL, *tiny_asr.PACKS)
         and choice not in MODEL_CHOICES
         and not custom_model_source(choice, result["custom_models"])
     ):
@@ -255,6 +256,14 @@ def validate_model_language(values: Dict[str, Any]) -> None:
     choice = values.get("model", "")
     custom = values.get("custom_models")
     device = values.get("device_mode", DEFAULT_SETTINGS["device_mode"])
+    if choice in tiny_asr.PACKS and not custom_model_source(choice, custom):
+        if device not in ("auto", "cpu"):
+            raise ValueError("Choose Auto or CPU only for TinyASR.")
+        if values.get("language") not in ("Auto Detect", *tiny_asr.languages(choice)):
+            raise ValueError("Choose Auto Detect or a language in this TinyASR pack.")
+        return
+    if values.get("language") in tiny_asr.DIALECTS:
+        raise ValueError("Choose TinyASR Kurdish or TinyASR Kurdish Full for a specific Kurdish dialect.")
     if device == "amd" and custom_model_source(choice, custom):
         raise ValueError("Custom CTranslate2 models require Auto, CPU or CUDA. Choose a built-in model for AMD.")
     if is_turbo_model(choice, custom) and device not in ("auto", "cuda", "amd"):
@@ -287,6 +296,8 @@ def normalize_custom_models(value: Any, *, registered: Sequence[Dict[str, str]] 
             continue
         candidate = {"name": name, "source": source}
         if candidate not in registered:
+            if name in tiny_asr.PACKS:
+                continue
             if is_starter_model(name, registered) and _starter_metadata() is not None:
                 continue
             if is_turbo_model(name, registered) and turbo.available():
@@ -317,6 +328,7 @@ def custom_model_items(custom_models: Optional[Sequence[Dict[str, str]]] = None)
 def model_choices(
     custom_models: Optional[Sequence[Dict[str, str]]] = None,
     order: Optional[str] = None,
+    *, include_downloads: bool = False,
 ) -> List[str]:
     choices = list(MODEL_CHOICES_BY_ORDER.get(order or "", MODEL_CHOICES))
     if is_turbo_model(TURBO_MODEL, custom_models) and turbo.available():
@@ -328,6 +340,12 @@ def model_choices(
             choices.append(TURBO_MODEL)
     if is_starter_model(STARTER_MODEL, custom_models) and _starter_metadata() is not None:
         choices.insert(0 if order == "Speed" else len(choices), STARTER_MODEL)
+    packs = [name for name in tiny_asr.PACKS if not custom_model_source(name, custom_models)
+             and (include_downloads or tiny_asr.available(name))]
+    if order == "Accuracy":
+        packs.sort(key=lambda name: name not in (tiny_asr.ENGLISH_FULL, tiny_asr.KURDISH_FULL))
+    pos = choices.index("Ultra Fast English") + (order != "Accuracy")
+    choices[pos:pos] = packs
     for item in custom_model_items(custom_models):
         choices.append(item["name"])
     return choices
@@ -430,6 +448,8 @@ def model_tier_to_name(
     custom_source = custom_model_source(model_choice, custom_models)
     if custom_source is not None:
         return custom_source
+    if model_choice in tiny_asr.PACKS:
+        return tiny_asr.PACKS[model_choice][0]
     if model_choice == STARTER_MODEL:
         return STARTER_MODEL_ID
     if model_choice == TURBO_MODEL:
@@ -444,7 +464,7 @@ def model_tier_to_repo(
     custom_source = custom_model_source(model_choice, custom_models)
     if custom_source and is_hugging_face_repo_id(custom_source):
         return custom_source
-    if model_choice in (STARTER_MODEL, TURBO_MODEL):
+    if model_choice in (STARTER_MODEL, TURBO_MODEL, *tiny_asr.PACKS):
         return ""
     return MODEL_TIER_TO_REPO.get(model_choice, MODEL_TIER_TO_REPO["Balanced"])
 
@@ -509,6 +529,10 @@ def repo_has_model_files(repo_dir: Path, revision: str) -> bool:
 
 def local_model_path(choice: str, custom_models=None, cache_root: Optional[Path] = None) -> Path:
     source = custom_model_source(choice, custom_models)
+    if choice in tiny_asr.PACKS and not source:
+        if not tiny_asr.available(choice):
+            raise ValueError("Download this TinyASR pack from Models.")
+        return tiny_asr.model_dir(choice)
     if choice == TURBO_MODEL and not source:
         if not turbo.available():
             raise ValueError("Turbo Q5 is missing or incomplete. Restore the add-on or select another model.")
@@ -540,6 +564,23 @@ def model_tier_details(
 ) -> Dict[str, Any]:
     custom_source = custom_model_source(model_choice, custom_models)
 
+    if model_choice in tiny_asr.PACKS and not custom_source:
+        file, size, _ = tiny_asr.PACKS[model_choice]
+        languages = tiny_asr.languages(model_choice)
+        size += tiny_asr.VAD[1]
+        installed = tiny_asr.available(model_choice)
+        description = f"Offline CPU dictation in {' and '.join(languages)}. Auto Detect stays within this pack."
+        if model_choice == tiny_asr.ENGLISH_FULL:
+            description = "Full precision (FP32) on CPU. English only, including in Auto Detect."
+        elif model_choice in (tiny_asr.KURDISH, tiny_asr.KURDISH_FULL):
+            precision = "Full precision (FP32)" if model_choice == tiny_asr.KURDISH_FULL else "Compact Kurdish model"
+            description = f"{precision} on CPU. Choose Sorani or Kurmanji in Settings to lock the writing system."
+        return dict(tier=model_choice, model_name=file, repo_id="TelegramMessenger/TinyASR",
+                    description=description,
+                    cache_dir=str(tiny_asr.model_dir(model_choice)), available=installed,
+                    revision=tiny_asr.REVISION, size_bytes=size if installed else 0,
+                    size_text=format_size(size if installed else tiny_asr.download_size(model_choice)),
+                    source_type="builtin", custom=False, tiny_languages=languages)
     starter = model_choice == STARTER_MODEL and not custom_source
     turbo_q5 = model_choice == TURBO_MODEL and not custom_source
     if starter or turbo_q5 or (custom_source and not is_hugging_face_repo_id(custom_source)):

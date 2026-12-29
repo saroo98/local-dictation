@@ -70,8 +70,9 @@ export function ModelCard({
           {!local && <CardDescription>{model.model_name}</CardDescription>}
           {localTier === 'Starter English' && <p>Choose English (US) in Settings. Use Auto or CPU, or choose AMD on compatible hardware.</p>}
           {localTier === 'Turbo Q5' && (
-            <p>{model.available ? 'Auto uses the NVIDIA GPU. CPU fallback is unavailable.' : 'Reinstall the Turbo Q5 add-on to use NVIDIA.'}</p>
+            <p>{model.auto_amd ? 'Auto can use the AMD version. CPU fallback is unavailable.' : model.available ? 'Auto uses the NVIDIA GPU. CPU fallback is unavailable.' : 'Reinstall the Turbo Q5 add-on to use NVIDIA.'}</p>
           )}
+          {model.tiny_languages && <p>Choose Auto or CPU only in Settings. TinyASR by dkaraush · GPL-3.0-or-later.</p>}
           {!localTier && (
             <div className="text-xs text-muted-foreground">
               {model.repo_id && <p className="mb-1 font-medium text-foreground">{model.repo_id}</p>}

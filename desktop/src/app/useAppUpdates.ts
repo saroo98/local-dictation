@@ -33,8 +33,11 @@ export function newerVersion(current: string, tag: unknown) {
   return index !== -1 && latest[index] > installed[index] ? latest.join('.') : null
 }
 
-export async function openRelease() {
-  try { await invoke('open_latest_release') }
+export async function openRelease(download = false) {
+  try {
+    if (download) await invoke('open_latest_release', { download: true })
+    else await invoke('open_latest_release')
+  }
   catch { toast.error('Open github.com/saroo98/local-dictation/releases/latest in your browser.') }
 }
 
@@ -110,7 +113,7 @@ export function useAppUpdates() {
       if (!visible || read('notified') === latest) return
       save('notified', latest)
       toast('Local Dictation ' + latest + ' is available', {
-        duration: 12_000, action: { label: 'View release', onClick: () => void openRelease() },
+        duration: 12_000, action: { label: 'Download update', onClick: () => void openRelease(true) },
       })
     })
   }, [latest, automatic])

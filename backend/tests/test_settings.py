@@ -46,6 +46,7 @@ class MappingTests(unittest.TestCase):
         empty = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(settings, "starter_model_dir", return_value=empty))
         self.enterContext(patch.object(turbo, "available", return_value=False))
+        self.enterContext(patch.object(settings.tiny_asr, "model_dir", return_value=empty))
 
     def test_language_codes(self):
         self.assertEqual(settings.language_to_whisper_code("English (US)"), "en")

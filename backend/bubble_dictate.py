@@ -103,7 +103,8 @@ import persistence
 import model_removal
 from mic_levels import MicLevels
 import whisper_vulkan
-from starter import StarterEnglish
+import tiny_asr
+from starter import StarterEnglish, graphics_vendors
 from turbo import Turbo
 import numpy as np
 import pyautogui
@@ -1076,14 +1077,15 @@ def control_models_data(args: dict) -> List[dict]:
     if order not in settings.MODEL_ORDER_CHOICES:
         order = current_settings.get("model_order", settings.DEFAULT_SETTINGS["model_order"])
 
-    speed_choices = settings.model_choices(custom_models, order="Speed")
-    accuracy_choices = settings.model_choices(custom_models, order="Accuracy")
-    selected_choices = settings.model_choices(custom_models, order=order)
+    speed_choices = settings.model_choices(custom_models, order="Speed", include_downloads=True)
+    accuracy_choices = settings.model_choices(custom_models, order="Accuracy", include_downloads=True)
+    selected_choices = list(speed_choices if order == "Speed" else accuracy_choices)
     if settings.STARTER_MODEL not in selected_choices:
         selected_choices.append(settings.STARTER_MODEL)
     if settings.TURBO_MODEL not in selected_choices and whisper_vulkan.runtime_available():
         selected_choices.insert(selected_choices.index("Balanced") + 1, settings.TURBO_MODEL)
 
+    has_amd = 0x1002 in (detected_gpus() or ())
     models = []
     for choice in selected_choices:
         details = dict(settings.model_tier_details(choice, custom_models=custom_models))
@@ -1097,6 +1099,8 @@ def control_models_data(args: dict) -> List[dict]:
                 details["cache_dir"] = str(whisper_vulkan.model_path(choice).parent)
             if choice == settings.TURBO_MODEL:
                 details["description"] = "Whisper Turbo for NVIDIA CUDA or AMD Vulkan."
+        if details.get("amd_available") and has_amd:
+            details["auto_amd"] = True
         targets = model_removal.locations(choice, custom_models)
         details["unregister_only"] = details["custom"] and not targets
         details["removable"] = details["custom"] or any(path.exists() for path, _ in targets)
@@ -1367,7 +1371,7 @@ def control_state_data(*, include_transcript: bool = True, after_revision: int |
         error = error or persistence.read_errors.get(config.SETTINGS_FILE, "") or persistence.read_errors.get(config.TRANSCRIPT_HISTORY_FILE, "")
         if not paused and not ready and not is_loading and not is_transcribing and model is not None and not error:
             error = ("Microphone unavailable. Check the input device and retry recording resources."
-                     if model_ready() else "Turbo Q5 stopped. Retry recording resources or select another model.")
+                     if model_ready() else f"{model.label} stopped. Retry recording resources or select another model.")
 
     return {
         "state_revision": revision,
@@ -1485,11 +1489,13 @@ def control_set_settings(args: dict) -> dict:
         device_changed = mode != previous['device_mode'] and not (
             model is not None and (
                 mode == active_device or (mode == 'auto' and (active_device == 'cuda' or
-                    (active_device == 'cpu' and isinstance(model, StarterEnglish))))
+                    (active_device == 'cpu' and isinstance(model, StarterEnglish) and 0x1002 not in (detected_gpus() or ()))))
             )
         )
         reload_needed = model_changed or device_changed or ('model' in requested and not model_ready())
-        if mode != 'amd' and cleaned['model'] != previous['model'] and not settings.model_is_available_locally(cleaned['model'], custom_models=cleaned.get('custom_models')):
+        if (mode != 'amd' and cleaned['model'] != previous['model']
+                and not settings.model_is_available_locally(cleaned['model'], custom_models=cleaned.get('custom_models'))
+                and not (mode == 'auto' and amd_weights(cleaned))):
             raise ValueError(f"Model is not installed locally: {cleaned['model']}")
         with state_lock:
             switch_microphone = cleaned["microphone"] != previous["microphone"]
@@ -1735,7 +1741,7 @@ def control_download_model(args: dict) -> dict:
         if amd and (choice not in whisper_vulkan.MODELS or settings.custom_model_source(choice, custom)
                     or not whisper_vulkan.runtime_available()):
             raise ValueError("This model does not have an AMD download.")
-        if not (starter or amd) and choice not in settings.model_choices(custom):
+        if not (starter or amd or choice in tiny_asr.PACKS) and choice not in settings.model_choices(custom):
             raise ValueError("Unknown model choice.")
         if starter and settings._starter_metadata() is not None:
             raise ValueError("Starter English is included with the app.")
@@ -1777,6 +1783,11 @@ def model_path_for_choice(choice: str, *, for_open: bool = False) -> str:
             and whisper_vulkan.available(choice)
             and (SETTINGS.get("device_mode") == "amd" or not settings.model_is_available_locally(choice, custom_models=custom))):
         return str(whisper_vulkan.model_path(choice).parent)
+    if choice in tiny_asr.PACKS and not settings.custom_model_source(choice, custom):
+        folder = tiny_asr.model_dir(choice)
+        if for_open and not folder.is_dir():
+            raise ValueError("Download this TinyASR pack first.")
+        return str(folder)
     if choice not in settings.model_choices(custom):
         raise ValueError("Unknown model choice.")
     if settings.is_starter_model(choice, custom) or settings.is_turbo_model(choice, custom):
@@ -2148,7 +2159,8 @@ def effective_model_name() -> str:
 
 
 def effective_language() -> Optional[str]:
-    return settings.language_to_whisper_code(SETTINGS["language"])
+    language = SETTINGS["language"]
+    return tiny_asr.DIALECTS.get(language) or settings.language_to_whisper_code(language)
 
 
 def current_palette() -> dict:
@@ -2216,15 +2228,52 @@ def memory_exhausted(exc: Exception) -> bool:
     return isinstance(exc, MemoryError) or "out of memory" in str(exc).lower()
 
 
+def detected_gpus():
+    try:
+        return graphics_vendors()
+    except Exception as exc:
+        # Keep CUDA discovery on machines where DXGI enumeration is unavailable.
+        log(f"GPU detection unavailable ({type(exc).__name__}).")
+        return None
+
+
+def amd_weights(values):
+    choice = values["model"]
+    return (choice in whisper_vulkan.MODELS and not settings.custom_model_source(choice, values.get("custom_models"))
+            and whisper_vulkan.available(choice) and whisper_vulkan.runtime_available())
+
+
 def build_model(values: dict) -> tuple:
     settings.validate_model_language(values)
-    amd = values.get('device_mode') == 'amd'
-    if settings.is_starter_model(values.get("model"), values.get("custom_models")):
+    choice, custom = values["model"], values.get("custom_models")
+    if choice in tiny_asr.PACKS and not settings.custom_model_source(choice, custom):
+        return tiny_asr.TinyASR(choice, values["language"]), "cpu"
+    device_mode = values['device_mode']
+    starter = settings.is_starter_model(choice, custom)
+    turbo = settings.is_turbo_model(choice, custom)
+    if device_mode == "auto":
+        vendors = detected_gpus()
+        nvidia = vendors is None or 0x10DE in vendors
+        if vendors and 0x1002 in vendors and (starter or amd_weights(values)) and (
+            starter or not nvidia or not settings.model_is_available_locally(choice, custom_models=custom)
+        ):
+            try:
+                return build_model({**values, "device_mode": "amd"})
+            except Exception as exc:
+                if not settings.model_is_available_locally(choice, custom_models=custom) or (turbo and not nvidia):
+                    raise
+                log(f"AMD initialization failed ({type(exc).__name__}). Trying the standard model.")
+        if not nvidia and not starter:
+            if turbo:
+                raise ValueError("Turbo Q5 needs NVIDIA or a downloaded AMD version on an AMD GPU.")
+            device_mode = "cpu"
+    amd = device_mode == 'amd'
+    if starter:
         path = settings.local_model_path(values["model"], values.get("custom_models"))
         if amd:
             return StarterEnglish(path, threads=min(4, os.cpu_count() or 1), amd=True), "amd"
         return StarterEnglish(path, threads=min(4, os.cpu_count() or 1)), "cpu"
-    if amd or settings.is_turbo_model(values.get("model"), values.get("custom_models")):
+    if amd or turbo:
         if amd:
             from whisper_vulkan import Vulkan
             candidate = Vulkan(values["model"])
@@ -2237,7 +2286,6 @@ def build_model(values: dict) -> tuple:
             candidate.close()
             raise
         return candidate, "amd" if amd else "cuda"
-    device_mode = values['device_mode']
     log(f"Loading model on device mode {device_mode}")
 
     if device_mode in {"auto", "cuda"}:
@@ -4104,6 +4152,8 @@ def _download_model_for_choice(
         model_choice,
         custom_models=custom_models,
     )
+    if details.get("tiny_languages"):
+        return tiny_asr.download(model_choice)
     if not details["repo_id"]:
         raise ValueError("Only Hugging Face model repos can be downloaded.")
 

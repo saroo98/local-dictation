@@ -43,6 +43,16 @@ builds reuse verified files. Check the cache offline with
 `.\.venv\Scripts\python.exe scripts\prepare-starter.py`. Other speech models,
 user profiles and development environments are excluded.
 
+Both editions compile the CPU worker in `scripts/tinyasr` with its own
+locked Cargo dependencies. The installer includes the worker and its
+source archive under `_internal/tinyasr`. Users choose language packs in
+Models. For a source checkout, build the worker separately if you run
+the Python backend without packaging it first.
+
+```powershell
+cargo build --release --locked --manifest-path scripts/tinyasr/Cargo.toml --target-dir build/tinyasr
+```
+
 Both installers build the Vulkan worker from hash-pinned whisper.cpp sources
 using `scripts/prepare-vulkan.py`. The DirectML wheel is staged separately in
 `build/directml` because it shares its Python module name with the CPU wheel.

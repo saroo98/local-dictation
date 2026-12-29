@@ -25,6 +25,11 @@ describe('mock bridge', () => {
 
     await expect(bridge.getModels('Speed')).resolves.toMatchObject([
       { tier: 'Ultra Fast English' },
+      { tier: 'TinyASR English + Persian' },
+      { tier: 'TinyASR Arabic' },
+      { tier: 'TinyASR Kurdish' },
+      { tier: 'TinyASR English Full' },
+      { tier: 'TinyASR Kurdish Full' },
       { tier: 'Fast' },
       { tier: 'Compact Multilingual' },
       { tier: 'Balanced' },
@@ -38,6 +43,11 @@ describe('mock bridge', () => {
       { tier: 'Balanced' },
       { tier: 'Compact Multilingual' },
       { tier: 'Fast' },
+      { tier: 'TinyASR English Full' },
+      { tier: 'TinyASR Kurdish Full' },
+      { tier: 'TinyASR English + Persian' },
+      { tier: 'TinyASR Arabic' },
+      { tier: 'TinyASR Kurdish' },
       { tier: 'Ultra Fast English' },
     ])
   })

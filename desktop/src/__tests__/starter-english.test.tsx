@@ -41,6 +41,41 @@ function renderPages(model: ModelInfo | null = starter, selected = defaultSettin
   return { user, save, select }
 }
 
+it('allows Auto to use installed AMD weights without asking for another download', async () => {
+  const { select } = renderPages({ ...turbo, available: false, amd_available: true, auto_amd: true })
+  await select('Model', /Turbo Q5/)
+  expect(screen.queryByText(/Restore the Turbo Q5/)).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled()
+})
+
+describe('TinyASR packs', () => {
+  it('offers full precision only for English and Kurdish and exposes Kurdish scripts', async () => {
+    const { select } = renderPages()
+    await select('Model', /TinyASR English Full/)
+    expect(screen.getByText(/Choose English \(US\) or Auto Detect/)).toBeInTheDocument()
+    expect(screen.getAllByText(/Full precision \(FP32\)/)).toHaveLength(2)
+    await select('Model', /TinyASR Kurdish Full/)
+    await select('Input Language', /Sorani/)
+    expect(screen.getByLabelText('Input Language')).toHaveTextContent('Kurdish (Sorani)')
+    await select('Model', /TinyASR Kurdish \(/)
+    expect(screen.getByLabelText('Input Language')).toHaveTextContent('Kurdish (Sorani)')
+    await select('Input Language', /Kurmanji/)
+    expect(screen.getByLabelText('Input Language')).toHaveTextContent('Kurdish (Kurmanji)')
+    await select('Model', /Balanced/)
+    expect(screen.getByText(/Choose Kurdish or another input language/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+  })
+
+  it('offers the download and guides incompatible languages before saving', async () => {
+    const { select } = renderPages()
+    const card = (await screen.findByText(/TinyASR Arabic \(/)).closest<HTMLElement>('[data-testid="model-card"]')!
+    expect(within(card).getByRole('button', { name: 'Download' })).toBeEnabled()
+    await select('Model', /TinyASR Arabic/)
+    expect(screen.getByText(/Choose Arabic or Auto Detect/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+  })
+})
+
 describe('optional bundled English model', () => {
   it('shows the installed model and its supplied description without cache actions', async () => {
     renderPages()

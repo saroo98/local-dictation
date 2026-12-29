@@ -1928,8 +1928,64 @@ fn current_window_visible(window: tauri::WebviewWindow) -> Result<bool, String> 
         && !window.is_minimized().map_err(|error| error.to_string())?)
 }
 
+#[cfg(windows)]
+fn startup_entry(
+    key: &winreg::RegKey,
+    command: &str,
+    enabled: Option<bool>,
+) -> std::io::Result<bool> {
+    const NAME: &str = "Local Dictation";
+    let current = match key.get_value::<String, _>(NAME) {
+        Ok(value) => value,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
+    if let Some(enable) = enabled {
+        if !current.is_empty() && current != command {
+            return Err(std::io::Error::other(
+                "A different installation owns this startup entry.",
+            ));
+        }
+        if enable {
+            if command.encode_utf16().count() >= 260 {
+                return Err(std::io::Error::other(
+                    "The installation path is too long for startup.",
+                ));
+            }
+            key.set_value(NAME, &command)?;
+        } else if current == command {
+            key.delete_value(NAME)?;
+        }
+        return Ok(enable);
+    }
+    Ok(current == command)
+}
+
 #[tauri::command]
-fn open_latest_release(window: tauri::WebviewWindow) -> Result<(), String> {
+fn windows_startup(window: tauri::WebviewWindow, enabled: Option<bool>) -> Result<bool, String> {
+    if window.label() != MAIN_WINDOW_LABEL {
+        return Err("Change startup from Settings.".into());
+    }
+    #[cfg(windows)]
+    {
+        use winreg::{enums::*, RegKey};
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let command = format!(
+            "\"{}\" --startup",
+            exe.to_str().ok_or("Invalid installation path")?
+        );
+        let access = KEY_QUERY_VALUE | if enabled.is_some() { KEY_SET_VALUE } else { 0 };
+        let key = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", access)
+            .map_err(|e| e.to_string())?;
+        startup_entry(&key, &command, enabled).map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    Err("Windows only".into())
+}
+
+#[tauri::command]
+fn open_latest_release(window: tauri::WebviewWindow, download: Option<bool>) -> Result<(), String> {
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("Open updates from the main window.".into());
     }
@@ -1938,16 +1994,19 @@ fn open_latest_release(window: tauri::WebviewWindow) -> Result<(), String> {
     {
         use std::ptr::{null, null_mut};
         use windows_sys::{core::w, Win32::UI::Shell::ShellExecuteW};
-        let result = unsafe {
-            ShellExecuteW(
-                null_mut(),
-                w!("open"),
-                w!("https://github.com/saroo98/local-dictation/releases/latest"),
-                null(),
-                null(),
-                1,
-            )
+        let url = if download == Some(true) {
+            let root = window.path().resource_dir().map_err(|e| e.to_string())?;
+            if root.join("cuda/cublas64_12.dll").is_file()
+                || root.join("binaries/WebView2/msedgewebview2.exe").is_file()
+            {
+                w!("https://github.com/saroo98/local-dictation/releases/latest/download/Local-Dictation-x64-NVIDIA.exe")
+            } else {
+                w!("https://github.com/saroo98/local-dictation/releases/latest/download/Local-Dictation-x64-CPU.exe")
+            }
+        } else {
+            w!("https://github.com/saroo98/local-dictation/releases/latest")
         };
+        let result = unsafe { ShellExecuteW(null_mut(), w!("open"), url, null(), null(), 1) };
         if result as isize > 32 {
             return Ok(());
         }
@@ -2072,6 +2131,9 @@ pub fn run() {
             {
                 let main = webview_window(app.handle(), MAIN_WINDOW_LABEL)?;
                 windows_native::mark_app_window(main.hwnd()?.0 as _)?;
+                if std::env::args_os().any(|arg| arg == "--startup") {
+                    main.hide()?;
+                }
                 let bubble = webview_window(app.handle(), BUBBLE_WINDOW_LABEL)?;
                 let popover = webview_window(app.handle(), QUICK_POPOVER_WINDOW_LABEL)?;
                 for utility in [&bubble, &popover] {
@@ -2160,6 +2222,7 @@ pub fn run() {
             current_window_visible,
             copy_transcript,
             open_latest_release,
+            windows_startup,
             pick_export_folder,
             main_window_show,
             app_hide_to_tray,
@@ -2180,6 +2243,24 @@ pub fn run() {
 mod tests {
     use super::*;
     use std::{collections::HashSet, net::TcpListener, sync::Barrier};
+
+    #[cfg(windows)]
+    #[test]
+    fn startup_toggle_preserves_other_installations() {
+        use winreg::{enums::*, RegKey};
+        let root = RegKey::predef(HKEY_CURRENT_USER);
+        let path = format!(r"Software\LocalDictationTest-{}", std::process::id());
+        let (key, _) = root.create_subkey(&path).unwrap();
+        let cmd = r#""C:\Example Folder\dictation.exe" --startup"#;
+        assert!(!startup_entry(&key, cmd, None).unwrap());
+        assert!(startup_entry(&key, cmd, Some(true)).unwrap());
+        assert!(startup_entry(&key, "other", Some(false)).is_err());
+        assert!(startup_entry(&key, cmd, None).unwrap());
+        assert!(!startup_entry(&key, cmd, Some(false)).unwrap());
+        assert!(!startup_entry(&key, cmd, None).unwrap());
+        drop(key);
+        root.delete_subkey(path).unwrap();
+    }
 
     fn health_response(protocol_version: u32, launch_id: Option<&str>) -> String {
         serde_json::json!({ "ok": true, "data": {

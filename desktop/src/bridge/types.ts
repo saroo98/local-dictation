@@ -42,6 +42,8 @@ export interface ModelInfo {
   custom: boolean
   speed_rank: number
   accuracy_rank: number
+  tiny_languages?: string[]
+  auto_amd?: boolean
   amd_available?: boolean
   amd_size_text?: string
   removable?: boolean

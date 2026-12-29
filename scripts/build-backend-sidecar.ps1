@@ -133,6 +133,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $DirectML "onnxruntime_directml-1.24
     & $Python -m pip install --require-hashes --no-deps --no-compile --target $DirectML -r (Join-Path $BackendRoot "requirements-directml.txt")
     if ($LASTEXITCODE) { throw "DirectML staging failed." }
 }
+$TinyTarget = Join-Path $RepoRoot "build\tinyasr"
+& cargo build --release --locked --manifest-path (Join-Path $ScriptDir "tinyasr\Cargo.toml") --target-dir $TinyTarget
+if ($LASTEXITCODE) { throw "TinyASR worker build failed." }
 $PreviousPythonPath = $env:PYTHONPATH
 try {
 $env:PYTHONPATH = $DirectML
@@ -152,6 +155,7 @@ if ($LASTEXITCODE) { throw "DirectML provider missing." }
     --exclude-module pyscreeze `
     --exclude-module PIL._avif `
     --collect-data faster_whisper `
+    --add-binary "$TinyTarget\release\tinyasr-worker.exe;tinyasr" `
     --add-binary "$DirectML\onnxruntime\capi\DirectML.dll;onnxruntime/capi" `
     --name local-dictation-backend `
     --icon $Icon `

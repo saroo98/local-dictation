@@ -19,7 +19,8 @@ import { SettingsPage } from '@/pages/SettingsPage'
 import { modelFixtures } from '@/fixtures/models'
 import { ThemeProvider } from '@/theme/theme-provider'
 
-const invokeMock = vi.hoisted(() => vi.fn())
+const invokeMock = vi.hoisted(() => vi.fn(async (name: string, args?: { enabled?: boolean }) =>
+  name === 'windows_startup' ? (args?.enabled ?? true) : undefined))
 const onMovedMock = vi.hoisted(() => vi.fn(async () => () => {}))
 const listenMock = vi.hoisted(() => vi.fn(async () => () => {}))
 
@@ -143,6 +144,15 @@ describe('stage 6 device and Tauri surfaces', () => {
 
     expect(await screen.findByText('not_running')).toBeInTheDocument()
     expect(bridge.startBackend).not.toHaveBeenCalled()
+  })
+
+  it('changes sign-in startup independently of saved speech settings', async () => {
+    renderWithBridge(<SettingsPage />)
+    const toggle = await screen.findByRole('checkbox', { name: /start with windows/i })
+    await waitFor(() => expect(toggle).toBeChecked())
+    await userEvent.click(toggle)
+    expect(invokeMock).toHaveBeenCalledWith('windows_startup', { enabled: false })
+    await waitFor(() => expect(toggle).not.toBeChecked())
   })
 
   it('renders device choices including AMD and saves the stored device value', async () => {

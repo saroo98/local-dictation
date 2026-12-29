@@ -78,7 +78,7 @@ export function createMockBridge(): Bridge {
         throw new Error('The mock backend is busy recording or transcribing.')
       }
       const next = copySettings({ ...settings, ...patch })
-      if (!languageChoices.includes(next.language)) throw new Error('Unsupported input language.')
+      if (!languageChoices.includes(next.language) && !models.find((m) => m.tier === next.model)?.tiny_languages?.includes(next.language)) throw new Error('Unsupported input language.')
       if (!textFormatChoices.includes(next.text_format)) throw new Error('Unsupported text format.')
       if (!['auto', 'cuda', 'cpu', 'amd'].includes(next.device_mode)) throw new Error('Unsupported device mode.')
       if (!validHotkey(next.hotkey)) throw new Error('Invalid shortcut. Use a key such as <ctrl>+<space>.')

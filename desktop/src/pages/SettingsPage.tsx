@@ -1,3 +1,4 @@
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import { Save } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
@@ -32,6 +33,33 @@ const turboDeviceChoices = deviceModeChoices.map((choice) => {
 const customDeviceChoices = deviceModeChoices.map((choice) =>
   choice.value === 'amd' ? { ...choice, disabled: true } : choice,
 )
+
+function WindowsStartup() {
+  const [enabled, setEnabled] = useState<boolean>()
+  const [pending, setPending] = useState(false)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    void invoke<boolean>('windows_startup').then(setEnabled).catch(() => setFailed(true))
+  }, [])
+
+  async function change(next: boolean) {
+    setPending(true)
+    try { setEnabled(await invoke<boolean>('windows_startup', { enabled: next })) }
+    catch { toast.error('Could not change Windows startup. Check your startup apps in Windows Settings.') }
+    finally { setPending(false) }
+  }
+
+  return (
+    <SettingsField id="windows-startup" label="Startup" help={failed ? 'Check Startup apps in Windows Settings.' : 'Open the bubble and tray at sign-in.'}>
+      <label className="flex min-h-9 cursor-pointer items-center gap-2 text-sm">
+        <input id="windows-startup" type="checkbox" className="size-4 accent-primary"
+          checked={enabled ?? false} disabled={pending || enabled === undefined}
+          onChange={(event) => void change(event.target.checked)} />
+        Start with Windows
+      </label>
+    </SettingsField>
+  )
+}
 
 export function SettingsPage({ onDraftChange, focusModel }: RoutePageProps = {}) {
   const bridge = useBridge()
@@ -148,31 +176,37 @@ export function SettingsPage({ onDraftChange, focusModel }: RoutePageProps = {})
   const custom = selectedModel?.custom || settings.custom_models.some((item) => item.name === settings.model)
   const starter = localTier === 'Starter English'
   const turbo = localTier === 'Turbo Q5'
+  const tiny = selectedModel?.tiny_languages
+  const autoAmd = settings.device_mode === 'auto' && selectedModel?.auto_amd
   const amd = settings.device_mode === 'amd'
   const ultra = selectedModel?.tier === 'Ultra Fast English' && selectedModel.source_type === 'builtin' && !selectedModel.custom
-  const incompatible = settings.language !== 'English (US)' && (starter || (ultra && settings.language !== 'Auto Detect'))
+  const languages = [...new Set([...languageChoices, ...(tiny ?? []), settings.language])]
+  const dialectMismatch = !tiny && settings.language.startsWith('Kurdish (')
+  const incompatible = tiny ? settings.language !== 'Auto Detect' && !tiny.includes(settings.language) : dialectMismatch || settings.language !== 'English (US)' && (starter || (ultra && settings.language !== 'Auto Detect'))
   const unchangedUltra = ultra && settings.model === state?.activeModel && settings.language === state.activeLanguage
-  const incompatibleDevice = (starter && settings.device_mode === 'cuda') || (turbo && settings.device_mode === 'cpu') || (custom && amd)
+  const incompatibleDevice = (tiny && (amd || settings.device_mode === 'cuda')) || (starter && settings.device_mode === 'cuda') || (turbo && settings.device_mode === 'cpu') || (custom && amd)
   const missingAmd = amd && !custom && selectedModel?.amd_available === false
-  const amdOnly = !amd && !custom && selectedModel?.amd_available && !selectedModel.available
-  const unavailable = missingAmd || amdOnly
+  const amdOnly = !autoAmd && !amd && !custom && selectedModel?.amd_available && !selectedModel.available
+  const unavailable = missingAmd || amdOnly || (tiny && !selectedModel?.available)
   const saveDisabled = (!dirty && !state?.settings_error) || formDisabled || browsing || incompatibleDevice || unavailable || (incompatible && !unchangedUltra)
   let modelHelp
-  if (missingAmd) {
+  if (tiny && !selectedModel?.available) {
+    modelHelp = 'Download this TinyASR pack on Models before using it.'
+  } else if (missingAmd) {
     modelHelp = 'Choose Download for AMD on Models before using this model with an AMD GPU.'
   } else if (amdOnly) {
     modelHelp = `Choose AMD GPU to use the installed version of ${settings.model}.`
-  } else if (turbo && !selectedModel?.available && models.length) {
+  } else if (turbo && !amd && !autoAmd && !selectedModel?.available && models.length) {
     modelHelp = selectedModel?.amd_available === false
       ? 'Download the AMD version on Models or restore the NVIDIA add-on.'
       : 'Restore the Turbo Q5 add-on or choose another installed model.'
   } else if (starter && !selectedModel && models.length) {
     modelHelp = 'Repair the installation to restore Starter English or select another installed model.'
-  } else if (selectedModel && !selectedModel.available && !amd) {
+  } else if (selectedModel && !selectedModel.available && !amd && !autoAmd) {
     modelHelp = selectedModel.source_type === 'local'
       ? 'Restore the model folder, then choose Check folders again on Models.'
       : `Download ${selectedModel.tier} on Models before using it.`
-  } else if (!incompatible && !incompatibleDevice && state?.recording_ready === false && !state.loading && settings.model === state.activeModel && (amd ? selectedModel?.amd_available : selectedModel?.available)) {
+  } else if (!incompatible && !incompatibleDevice && state?.recording_ready === false && !state.loading && settings.model === state.activeModel && (amd || autoAmd ? selectedModel?.amd_available : selectedModel?.available)) {
     modelHelp = 'This model is already selected. Choose Retry resources on Models to load it and check your microphone.'
   }
 
@@ -222,13 +256,13 @@ export function SettingsPage({ onDraftChange, focusModel }: RoutePageProps = {})
             <SettingsField
               id="language"
               label="Input Language"
-              help={!incompatible && settings.language === 'Kurdish' ? 'Whisper uses automatic detection for Kurdish. It may return another language. Review the text before pasting.' : undefined}
+              help={tiny?.includes('Kurdish (Sorani)') ? 'Choose Sorani for Kurdish script or Kurmanji for Latin script. Kurdish lets the model choose.' : !tiny && !incompatible && settings.language === 'Kurdish' ? 'Whisper uses automatic detection for Kurdish. It may return another language. Review the text before pasting.' : undefined}
             >
               <SimpleSelect
                 id="language"
                 value={settings.language}
                 onValueChange={(language) => edit('language', language)}
-                options={languageChoices.map((choice) => ({ label: choice, value: choice }))}
+                options={languages.map((choice) => ({ label: choice, value: choice }))}
               />
             </SettingsField>
             <SettingsField
@@ -246,7 +280,7 @@ export function SettingsPage({ onDraftChange, focusModel }: RoutePageProps = {})
             {unavailable && <p role="alert" className="text-sm text-destructive">{modelHelp}</p>}
             {incompatible && (
               <p role="alert" className="text-sm text-destructive">
-                {settings.model} only supports English. Select English (US) or choose a multilingual model.
+                {tiny ? `Choose ${tiny.join(', ')} or Auto Detect for this pack.` : dialectMismatch ? 'Choose Kurdish or another input language for this model.' : `${settings.model} only supports English. Select English (US) or choose a multilingual model.`}
               </p>
             )}
             <SettingsField id="model-order" label="Model Order">
@@ -260,21 +294,26 @@ export function SettingsPage({ onDraftChange, focusModel }: RoutePageProps = {})
             <SettingsField
               id="device-mode"
               label="Device"
-              help={starter || turbo || (custom && amd) ? undefined : custom
+              help={tiny || starter || turbo || (custom && amd) ? undefined : custom
                 ? 'Custom models support Auto, NVIDIA CUDA and CPU only.'
-                : 'Auto tries NVIDIA CUDA first and falls back to CPU. Choose AMD GPU to use the AMD version.'}
+                : 'Auto uses compatible installed GPU models or falls back to CPU. Choose Download for AMD on Models to add AMD weights.'}
             >
               <SimpleSelect
                 id="device-mode"
                 ariaLabel="Device"
                 value={settings.device_mode}
                 onValueChange={(deviceMode) => edit('device_mode', deviceMode as DeviceMode)}
-                options={starter ? starterDeviceChoices : turbo ? turboDeviceChoices : custom ? customDeviceChoices : deviceModeChoices}
+                options={tiny ? starterDeviceChoices.map((item) => ({ ...item, disabled: ['cuda', 'amd'].includes(item.value) }))
+                  : selectedModel?.auto_amd && (starter || turbo) ? deviceModeChoices.map((item) => ({ ...item, disabled: turbo && item.value === 'cpu' }))
+                  : starter ? starterDeviceChoices : turbo ? turboDeviceChoices : custom ? customDeviceChoices : deviceModeChoices}
               />
             </SettingsField>
+            {tiny && <p role={incompatibleDevice ? 'alert' : undefined} className={incompatibleDevice ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>
+              TinyASR runs on CPU. Choose Auto or CPU only.
+            </p>}
             {(starter || turbo) && (
               <p role={incompatibleDevice ? 'alert' : undefined} className={incompatibleDevice ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>
-                {turbo
+                {selectedModel?.auto_amd ? (starter ? 'Auto tries AMD DirectML first and falls back to CPU.' : 'Auto can use the AMD version. Turbo Q5 requires a GPU.') : turbo
                   ? 'Turbo Q5 uses an NVIDIA GPU in Auto or CUDA mode. Choose AMD GPU for the AMD version. There is no CPU fallback.'
                   : 'Starter English runs on CPU in Auto mode. You can also choose CPU only or AMD GPU.'}
               </p>
@@ -316,6 +355,7 @@ export function SettingsPage({ onDraftChange, focusModel }: RoutePageProps = {})
                 options={themePresets}
               />
             </SettingsField>
+            {isTauri() && <WindowsStartup />}
             <SettingsField id="bubble-on-top" label="Floating bubble">
               <label className="flex min-h-9 cursor-pointer items-center gap-2 text-sm">
                 <input

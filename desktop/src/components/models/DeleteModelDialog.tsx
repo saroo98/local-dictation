@@ -7,6 +7,7 @@ import { localModelTier } from '@/lib/models'
 
 function consequences(model: ModelInfo, unregisterOnly: boolean) {
   if (unregisterOnly) return 'Only the saved registration will be removed. All original files will stay in place.'
+  if (model.tiny_languages) return 'This removes the downloaded TinyASR pack from this PC. You can download it again from Models.'
   const tier = localModelTier(model)
   if (tier === 'Starter English') return 'This deletes the included English model from this PC. You can download it again from Models.'
   if (tier === 'Turbo Q5') return 'This deletes the local add-on and any AMD model files. To use Turbo Q5 on NVIDIA again, reinstall the add-on.'

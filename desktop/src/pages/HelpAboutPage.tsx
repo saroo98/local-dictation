@@ -85,14 +85,17 @@ export function HelpAboutPage({ updates }: RoutePageProps) {
                   <RefreshCw className={updates.status === 'checking' ? 'motion-safe:animate-spin' : ''} />
                   {updates.status === 'checking' ? 'Checking…' : 'Check for updates'}
                 </Button>
-                <Button type="button" variant={updates.latest ? 'default' : 'outline'} onClick={() => void openRelease()}>
-                  <ExternalLink /> {updates.latest ? 'Get ' + updates.latest : 'View releases'}
+                {updates.latest && <Button type="button" onClick={() => void openRelease(true)}>
+                  <ExternalLink /> Download {updates.latest}
+                </Button>}
+                <Button type="button" variant="outline" onClick={() => void openRelease()}>
+                  <ExternalLink /> View releases
                 </Button>
               </div>}
             </div>
             {native && updates && <>
               <div role="status" className="empty:hidden">
-                {updates.latest && <p className="font-medium">Local Dictation {updates.latest} is available. Choose your installer on GitHub.</p>}
+                {updates.latest && <p className="font-medium">Local Dictation {updates.latest} is available. Download the matching edition, then run the installer when you’re ready.</p>}
                 {updates.status === 'checked' && !updates.latest && <p>You’re up to date.</p>}
                 {updates.status === 'offline' && <p>Couldn’t check GitHub. Try again later or view releases in your browser.</p>}
               </div>
